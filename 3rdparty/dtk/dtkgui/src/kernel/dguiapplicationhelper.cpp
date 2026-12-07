@@ -8,6 +8,8 @@
 
 #include <DFontManager>
 #include <DStandardPaths>
+
+#include <QStyleHints>
 #include <DSGApplication>
 
 #include <QHash>
@@ -1136,6 +1138,13 @@ DPalette DGuiApplicationHelper::fetchPalette(const DPlatformTheme *theme)
     if (theme_name.endsWith("dark")) {
         type = DarkType;
     }
+#ifdef Q_OS_MACOS
+    // No Deepin platform theme on macOS: follow the system appearance.
+    if (theme_name.isEmpty() && qGuiApp
+        && qGuiApp->styleHints()->colorScheme() == Qt::ColorScheme::Dark) {
+        type = DarkType;
+    }
+#endif
 
     bool ok = false;
     base_palette = theme->fetchPalette(standardPalette(type), &ok);
@@ -1294,12 +1303,20 @@ DPalette DGuiApplicationHelper::applicationPalette(ColorType paletteType) const
     auto theme = Q_LIKELY(d->appTheme) ? d->appTheme : d->systemTheme;
 
     if (type == UnknownType) {
+#ifdef Q_OS_MACOS
+        // DApplication sets the Deepin palette itself on macOS, so AA_SetPalette is
+        // always on and the current palette would pin the type forever. Follow the
+        // system appearance instead (see fetchPalette).
+        Q_UNUSED(aa_setPalette)
+        return fetchPalette(theme);
+#else
         if (aa_setPalette) {
             type = toColorType(qGuiApp->palette());
         } else {
             // 如果程序未自定义调色板, 则直接从平台主题中获取调色板数据
             return fetchPalette(theme);
         }
+#endif
     }
 
     // 如果程序自定义了palette的类型，将忽略 appTheme 中设置的调色板数据.

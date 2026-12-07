@@ -96,9 +96,8 @@ void NettopMonitor::onReadyRead()
 // each sample starts with the ",bytes_in,bytes_out," header
 void NettopMonitor::parseLine(const QByteArray &line)
 {
-    static int samples = 0;
     if (line.startsWith(',')) {
-        if (++samples % kPruneEverySamples == 0) {
+        if (++m_samples % kPruneEverySamples == 0) {
             QMutexLocker locker(&m_mutex);
             for (auto it = m_traffic.begin(); it != m_traffic.end();) {
                 if (kill(it.key(), 0) != 0 && errno == ESRCH)
@@ -126,11 +125,17 @@ void NettopMonitor::parseLine(const QByteArray &line)
         return;
 
     QMutexLocker locker(&m_mutex);
+    m_totalRx += rx;
+    m_totalTx += tx;
+
+    // The first sample holds what each process moved since it started. Counting
+    // it per process would show as one huge burst in the process's rate, so the
+    // per-process counters only take the deltas that follow.
+    if (m_samples <= 1)
+        return;
     Traffic &traffic = m_traffic[pid];
     traffic.rx += rx;
     traffic.tx += tx;
-    m_totalRx += rx;
-    m_totalTx += tx;
 }
 
 bool NettopMonitor::processTraffic(pid_t pid, quint64 &rxBytes, quint64 &txBytes) const

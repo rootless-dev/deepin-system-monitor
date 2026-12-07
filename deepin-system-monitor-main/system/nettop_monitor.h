@@ -37,7 +37,7 @@ public:
     void start();
     void stop();
 
-    // bytes since the process started (first sample) plus everything seen since
+    // bytes moved by the process since monitoring started (for rates)
     bool processTraffic(pid_t pid, quint64 &rxBytes, quint64 &txBytes) const;
     // sum over every process seen, including those that already exited
     quint64 totalReceivedBytes() const;
@@ -55,7 +55,7 @@ private:
 
     QProcess *m_proc {nullptr};
     QByteArray m_buffer;
-    // the first sample of a process is its total since it started; later ones are deltas
+    int m_samples {0}; // sample headers seen; the first sample is cumulative
     QHash<pid_t, Traffic> m_traffic;
     quint64 m_totalRx {0};
     quint64 m_totalTx {0};

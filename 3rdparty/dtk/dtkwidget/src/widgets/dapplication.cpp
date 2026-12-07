@@ -17,6 +17,7 @@
 #include <QProcess>
 #include <QMenu>
 #include <QStyleFactory>
+#include <QStyleHints>
 #include <QSystemSemaphore>
 #include <QtConcurrent/QtConcurrent>
 
@@ -99,6 +100,16 @@ DApplicationPrivate::DApplicationPrivate(DApplication *q) :
         !DGuiApplicationHelper::testAttribute(DGuiApplicationHelper::Attribute::IsDeepinEnvironment)) {
         DApplication::setStyle("chameleon");
         q->setPalette(DGuiApplicationHelper::instance()->applicationPalette());
+
+#ifdef Q_OS_MACOS
+        // Light/dark follows the macOS appearance (see DGuiApplicationHelper::fetchPalette).
+        // Re-apply the palette when it changes, unless the app chose a type itself;
+        // the palette change makes DGuiApplicationHelper emit themeTypeChanged.
+        QObject::connect(q->styleHints(), &QStyleHints::colorSchemeChanged, q, [q] {
+            if (DGuiApplicationHelper::instance()->paletteType() == DGuiApplicationHelper::UnknownType)
+                q->setPalette(DGuiApplicationHelper::instance()->applicationPalette());
+        });
+#endif
     }
 }
 

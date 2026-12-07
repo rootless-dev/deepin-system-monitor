@@ -516,6 +516,7 @@ set(LIBS
     "-framework CoreWLAN"
     "-framework ServiceManagement"
     "-framework OpenDirectory"
+    chameleonstyle
 )
 
 file(GLOB APP_TS_FILES LIST_DIRECTORIES false translations/*.ts)

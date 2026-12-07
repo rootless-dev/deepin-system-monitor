@@ -28,6 +28,7 @@
 #include <QDateTime>
 #include <QAccessible>
 #include <QSocketNotifier>
+#include <QtPlugin>
 #include <QDir>
 #include <QFileInfo>
 #include <fcntl.h>
@@ -40,6 +41,10 @@ DWIDGET_USE_NAMESPACE
 DCORE_USE_NAMESPACE
 
 using namespace common::init;
+
+// Deepin's chameleon QStyle, linked statically (3rdparty/dtk/chameleon).
+// DApplication selects it with setStyle("chameleon").
+Q_IMPORT_PLUGIN(ChameleonStylePlugin)
 
 static Application *g_app = nullptr;
 

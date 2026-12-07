@@ -75,6 +75,9 @@ message(STATUS "Build with DTK: ${DTK_VERSION_MAJOR}")
 set(QT_NS Qt${QT_VERSION_MAJOR})
 set(DTK_NS Dtk${DTK_VERSION_MAJOR})
 
+# Deepin's chameleon QStyle, linked statically into the app
+ADD_SUBDIRECTORY(3rdparty/dtk/chameleon)
+
 #系统监视器主应用
 ADD_SUBDIRECTORY(deepin-system-monitor-main)
 # The dock plugins, the popup, the daemons and the privileged D-Bus services
