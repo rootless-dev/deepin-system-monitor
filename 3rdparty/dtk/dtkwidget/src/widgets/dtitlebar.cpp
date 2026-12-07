@@ -333,7 +333,13 @@ void DTitlebarPrivate::init()
     separator->hide();
     separator->setWindowFlags(Qt::WindowTransparentForInput);
 
+#ifdef Q_OS_MACOS
+    // Leave room for the native close/minimize/zoom buttons drawn over the
+    // full-size content view (see platforms/mac/osxwindow.mm).
+    mainLayout->setContentsMargins(78, 0, 0, 0);
+#else
     mainLayout->setContentsMargins(0, 0, 0, 0);
+#endif
     mainLayout->addWidget(leftArea, 0, Qt::AlignLeft);
     mainLayout->addWidget(rightArea, 0, Qt::AlignRight);
 

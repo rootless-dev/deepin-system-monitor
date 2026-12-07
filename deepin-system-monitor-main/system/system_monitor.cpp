@@ -116,12 +116,11 @@ void SystemMonitor::updateSystemMonitorInfo()
 void SystemMonitor::recountAppAndProcess()
 {
     qCDebug(app) << "Recounting apps and processes";
-    ProcessSet *processSet = m_processDB->processSet();
     // count all app
-    const QList<pid_t> &newpidlst = processSet->getPIDList();
+    const QMap<pid_t, Process> procs = m_processDB->processSet()->snapshot();
+    const QList<pid_t> newpidlst = procs.keys();
     int appCount = 0;
-    for (const auto &pid : newpidlst) {
-        auto process = processSet->getProcessById(pid);
+    for (const auto &process : procs) {
         if (process.appType() == kFilterApps)
             appCount++;
     }

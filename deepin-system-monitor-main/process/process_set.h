@@ -60,6 +60,9 @@ public:
 
     const Process getProcessById(pid_t pid) const;
     QList<pid_t> getPIDList() const;
+    // Consistent copy of all processes, taken under one lock. Use it instead of
+    // getPIDList() + getProcessById() per pid, which locks once per process.
+    QMap<pid_t, Process> snapshot() const;
     void removeProcess(pid_t pid);
     void updateProcessState(pid_t pid, char state);
     void updateProcessPriority(pid_t pid, int priority);

@@ -18,9 +18,9 @@ void HideWindowTitlebar(long winId)
     [window setTitlebarAppearsTransparent:YES];
     [window setMovableByWindowBackground:YES];
 
-    [[window standardWindowButton:NSWindowCloseButton] setHidden:YES];
-    [[window standardWindowButton:NSWindowMiniaturizeButton] setHidden:YES];
-    [[window standardWindowButton:NSWindowZoomButton] setHidden:YES];
+    // The native close/minimize/zoom buttons stay: DTitlebar draws no window
+    // buttons outside X11 and reserves room for these on macOS. Hiding them did
+    // not stick anyway, Qt shows them again when it updates the window flags.
 
     window.titleVisibility = NSWindowTitleHidden;
 }

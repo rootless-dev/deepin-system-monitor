@@ -435,6 +435,12 @@ QList<pid_t> ProcessSet::getPIDList() const
     return m_set.keys();
 }
 
+QMap<pid_t, Process> ProcessSet::snapshot() const
+{
+    ReadGuard guard(this);
+    return m_set; // implicitly shared: the copy is cheap
+}
+
 void ProcessSet::removeProcess(pid_t pid)
 {
     QWriteLocker locker(&m_lock);

@@ -88,15 +88,15 @@ void ProcessTableModel::updateProcessList()
 void ProcessTableModel::updateProcessListWithUserSpecified()
 {
     qCDebug(app) << "Updating process list for specified user:" << m_userModeName;
-    ProcessSet *processSet = ProcessDB::instance()->processSet();
-    const QList<pid_t> &newpidlst = processSet->getPIDList();
+    const QMap<pid_t, Process> procs = ProcessDB::instance()->processSet()->snapshot();
+    const QList<pid_t> newpidlst = procs.keys();
     beginRemoveRows({}, 0, m_procIdList.size());
     endRemoveRows();
     m_procIdList.clear();
     m_processList.clear();
     int raw;
     for (const auto &pid : newpidlst) {
-        Process changedProc = processSet->getProcessById(pid);
+        Process changedProc = procs.value(pid);
         // 确保进程有效且用户名匹配
         if (changedProc.isValid() && changedProc.userName() == m_userModeName) {
             // qCDebug(app) << "Adding process with PID:" << pid << "for user" << m_userModeName;
@@ -115,12 +115,12 @@ void ProcessTableModel::updateProcessListWithUserSpecified()
 void ProcessTableModel::updateProcessListDelay()
 {
     qCDebug(app) << "Updating process list with delay";
-    ProcessSet *processSet = ProcessDB::instance()->processSet();
-    const QList<pid_t> &newpidlst = processSet->getPIDList();
+    const QMap<pid_t, Process> procs = ProcessDB::instance()->processSet()->snapshot();
+    const QList<pid_t> newpidlst = procs.keys();
     QList<pid_t> oldpidlst = m_procIdList;
 
     for (const auto &pid : newpidlst) {
-        Process proc = processSet->getProcessById(pid);
+        Process proc = procs.value(pid);
         // 只处理有效进程
         if (!proc.isValid()) {
             qCDebug(app) << "Skipping invalid process with PID:" << pid;
