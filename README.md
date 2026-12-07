@@ -4,25 +4,40 @@ Deepin system monitor: a more user-friendly system monitor.
 
 Thanks a lot for [Lily Rivers](https://github.com/VioletDarkKitty/system-monitor)'s working, this project used a lot of her code.
 
-## Dependencies
+## macOS port
 
-* sudo apt install libpcap-dev libncurses5-dev  libxtst-dev libxcb-util0-dev
+This fork runs deepin-system-monitor on macOS. It is macOS only: the Linux
+build, the dock plugins and the privileged daemons are not built.
 
-## Installation
+> **Tested only on a MacBook Pro with an Apple M3 Pro** (macOS 27, Homebrew
+> Qt 6.12). Other Apple Silicon chips, older macOS versions and Intel Macs have
+> not been tested.
 
-* mkdir build
-* cd build
-* qmake ..
-* make
-* sudo setcap cap_net_raw+ep ./deepin-system-monitor
+### Dependencies
 
-## Usage
+* brew install qt cmake ninja pkgconf spdlog uchardet icu4c dbus
 
-* ./deepin-system-monitor
+### Build
+
+* scripts/build-dtk-macos.sh            # vendored DTK, installed into .deps/dtk
+* cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release
+* cmake --build build/rel
+
+### Usage
+
+* ./build/rel/deepin-system-monitor-main/deepin-system-monitor
+
+### App bundle
+
+* scripts/package-macos-app.sh          # build/package/Deepin System Monitor.app and a zip
+
+The bundle carries Qt and DTK and is signed ad hoc, not notarized: on first
+launch macOS asks for confirmation (right-click the app, then Open). The
+"Build macOS app" GitHub Actions workflow builds the same zip on every push.
 
 ## Config file
 
-* ~/.config/deepin/deepin-system-monitor/config.conf
+* ~/Library/Preferences/deepin/deepin-system-monitor/config.conf
 
 ## Getting help
 
