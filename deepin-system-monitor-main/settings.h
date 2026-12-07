@@ -16,6 +16,7 @@ const QString kSettingKeyProcessTabIndex = {"process_tab_index_new"};
 const QString kSettingKeyProcessAttributeDialogWidth = {"process_attribute_dialog_width"};
 const QString kSettingKeyProcessAttributeDialogHeight = {"process_attribute_dialog_height"};
 const QString kSettingKeyTimePeriod = {"time_period"};
+const QString kSettingKeyCpuMultiCoreMode = {"cpu_multi_core_mode"};
 
 class QSettings;
 class Settings

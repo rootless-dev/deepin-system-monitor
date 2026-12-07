@@ -33,6 +33,13 @@ public:
 
     void setColor(QColor color);
 
+    // Name drawn in tile mode, e.g. "P1" or "E3"
+    void setLabel(const QString &label);
+
+    // Samples already collected, newest first, so a new item starts with the
+    // last 60 s instead of an empty chart
+    void setHistory(const QList<qreal> &percents);
+
 public slots:
     void updateStat();
 
@@ -44,6 +51,10 @@ protected:
     void drawSimpleMode(QPainter &painter);
 
     void drawTextMode(QPainter &painter);
+
+    // One core of the per-core grid: name and current usage above a filled
+    // 60 s curve
+    void drawTileMode(QPainter &painter);
 
     //!
     //! \brief drawSingleCoreMode 绘制单核模式的视图
@@ -63,11 +74,34 @@ private:
     QList<qreal>  m_cpuPercents;
     CPUInfoModel *m_cpuInfomodel = nullptr;
     QColor m_color;
-    int m_mode  = 1;        //1:normal 2:simple 3:text
+    QString m_label;
+    int m_mode  = 1;        //1:normal 2:simple 3:text 4:tile
     int m_index = -1;
     bool m_isHorizontalLast = false;
     bool m_isVerticalLast = false;
     bool m_isMutliCoreMode = false; // 是否多核显示
+};
+
+// Title row of a core group in the per-core grid: colored dot, group name and
+// the group's current average usage
+class CPUCoreGroupHeader : public QWidget
+{
+    Q_OBJECT
+
+public:
+    CPUCoreGroupHeader(const QString &title, const QColor &color, const QList<int> &cores, QWidget *parent = nullptr);
+
+public slots:
+    void updateStat();
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QString m_title;
+    QColor m_color;
+    QList<int> m_cores;
+    qreal m_average = 0.;
 };
 
 class CPUDetailGrapTable : public QWidget
@@ -94,9 +128,16 @@ public:
     void setMultiModeLayout(CPUInfoModel *model);
 
 private:
+    void recordSample();
+
     bool m_isMutliCoreMode = false;
 
     CPUInfoModel *m_cpuInfoModel {};
+
+    // last 31 samples (0..1, newest first), kept in both modes so switching
+    // does not start the charts empty
+    QList<qreal> m_allHistory;
+    QVector<QList<qreal>> m_coreHistory;
 };
 
 class CPUDetailSummaryTable;
