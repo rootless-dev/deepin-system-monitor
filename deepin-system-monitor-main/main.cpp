@@ -27,9 +27,13 @@
 #include <QDateTime>
 #include <QAccessible>
 #include <QSocketNotifier>
+#include <QDir>
+#include <QFileInfo>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <unistd.h>
+#include <mach-o/dyld.h>
 #include "mlogger.h"
 DWIDGET_USE_NAMESPACE
 DCORE_USE_NAMESPACE
@@ -56,8 +60,33 @@ void signalHandler(int signal)
     Q_UNUSED(ret)
 }
 
+/**
+ * DConfig reads its meta files (defaults such as the log rules) from DSG_DATA_DIRS,
+ * which macOS never sets. Without them every setting falls back to empty, and an
+ * empty log rule set enables every debug message, which floods the GUI thread.
+ * The build stages the files in <build>/share/dsg, next to the executable's
+ * directory; use them unless the variable is already set.
+ * Must not log: it runs before MLogger, see mlogger.cpp.
+ */
+static void useStagedDConfigMeta()
+{
+    if (!qEnvironmentVariableIsEmpty("DSG_DATA_DIRS"))
+        return;
+
+    char path[PATH_MAX] {};
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) != 0)
+        return;
+
+    const QDir exeDir = QFileInfo(QString::fromUtf8(path)).canonicalFilePath().section('/', 0, -2);
+    const QString dsg = QDir::cleanPath(exeDir.absoluteFilePath(QStringLiteral("../share/dsg")));
+    if (QFileInfo::exists(dsg + QStringLiteral("/configs")))
+        qputenv("DSG_DATA_DIRS", dsg.toUtf8());
+}
+
 int main(int argc, char *argv[])
 {
+    useStagedDConfigMeta();
     MLogger();   // 日志处理要放在app之前，否则QApplication
             // 内部可能进行了日志打印，导致环境变量设置不生效
 // 为了兼容性

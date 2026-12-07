@@ -543,3 +543,5 @@ else()
     message("-- DConfig fallback: installing config file directly (main app)")
     install(FILES ${configFile} DESTINATION ${CMAKE_INSTALL_PREFIX}/share/dsg/configs/${APPID}/)
 endif()
+# staged for running from the build tree, see main.cpp
+configure_file(${configFile} ${CMAKE_BINARY_DIR}/share/dsg/configs/${APPID}/org.deepin.system-monitor.main.json COPYONLY)

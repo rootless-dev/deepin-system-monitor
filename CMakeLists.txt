@@ -120,3 +120,9 @@ else()
     install(FILES ${system_monitor_plugin_server} DESTINATION ${CMAKE_INSTALL_PREFIX}/share/dsg/configs/${APPID}/)
     message("-- DConfig fallback: installing config files directly")
 endif()
+
+# Stage the DConfig meta files in the build tree, where main.cpp points
+# DSG_DATA_DIRS when it is unset, so a build runs with the shipped defaults
+# (the log rules among them) without being installed.
+set(DSG_BUILD_DIR ${CMAKE_BINARY_DIR}/share/dsg/configs/${APPID})
+configure_file(${system_monitor_main} ${DSG_BUILD_DIR}/org.deepin.system-monitor.json COPYONLY)

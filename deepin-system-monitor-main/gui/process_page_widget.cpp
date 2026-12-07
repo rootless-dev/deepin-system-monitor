@@ -82,6 +82,11 @@ ProcessPageWidget::ProcessPageWidget(DWidget *parent)
 ProcessPageWidget::~ProcessPageWidget()
 {
     qCDebug(app) << "ProcessPageWidget destroyed";
+    // The child stack emits currentChanged while QWidget's destructor removes its
+    // pages, after this destructor has run: the slot would be called on a
+    // half-destroyed object (Qt asserts on it in debug builds).
+    if (m_rightStackView)
+        disconnect(m_rightStackView, nullptr, this, nullptr);
 }
 
 // initialize ui components
