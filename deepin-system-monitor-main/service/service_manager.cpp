@@ -1,74 +1,251 @@
+// Copyright (C) 2019 ~ 2020 Uniontech Software Technology Co.,Ltd
 // SPDX-FileCopyrightText: 2022 UnionTech Software Technology Co., Ltd.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "service_manager.h"
 #include "ddlog.h"
+
 #include "application.h"
-#include "dbus/dbus_common.h"
-#include "dbus/dbus_properties_interface.h"
-#include "dbus/environment_file.h"
-#include "dbus/systemd1_manager_interface.h"
-#include "dbus/systemd1_service_interface.h"
-#include "dbus/systemd1_unit_interface.h"
-#include "dbus/unit_file_info.h"
-#include "dbus/unit_info.h"
 #include "service/system_service_entry.h"
 #include "service/service_manager_worker.h"
 
 #include <DApplication>
-#include <DLog>
 
-#include <QAbstractItemModel>
 #include <QHash>
 #include <QList>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSet>
 #include <QString>
-#include <QtDBus>
 #include <QTimer>
-#include <QDBusConnection>
-#include <QDBusInterface>
 
-#include <memory>
+#include <CoreFoundation/CoreFoundation.h>
+#include <ServiceManagement/ServiceManagement.h>
 
-#include <sys/types.h>
 #include <unistd.h>
-#include <sys/stat.h>
 
-#define BIN_PKEXEC_PATH "/usr/bin/pkexec"
-#define BIN_SYSTEMCTL_PATH "/usr/bin/systemctl"
+/*
+ * macOS: services are launchd jobs instead of systemd units.
+ *
+ * The list comes from SMCopyAllJobDictionaries(), which works without privileges
+ * for both the system domain (daemons) and the user's GUI domain (agents). The
+ * API is deprecated but still the only one that lists jobs without parsing
+ * `launchctl print`; there is no replacement for listing.
+ *
+ * The systemd columns are filled with launchd meanings:
+ *   load state    "loaded" (launchd only reports loaded jobs)
+ *   active state  "active" when it has a PID, "failed" when its last exit was
+ *                 non-zero, "inactive" otherwise
+ *   sub state     "running", "failed" or "waiting" (idle until launchd starts it)
+ *   state         "enabled"/"disabled", from `launchctl print-disabled`
+ *   startup mode  Auto for KeepAlive jobs (OnDemand = false), Manual otherwise
+ *   description   [system] or [user], then the program path
+ *
+ * Actions run launchctl: kickstart (start), kill SIGTERM (stop), kickstart -k
+ * (restart), enable/disable (startup mode). System daemons need root, which is
+ * asked for through the standard macOS administrator prompt.
+ */
 
-DCORE_USE_NAMESPACE
-using namespace dbus::common;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+
 using namespace DDLog;
+
 std::atomic<ServiceManager *> ServiceManager::m_instance;
 std::mutex ServiceManager::m_mutex;
 
-/**
-   @brief 非开发者模式下，使用后端 DBus 服务设置 systemd 服务 \a serviceName 的启动模式
- */
-static bool setServiceEnable(const QString &servieName, bool enable, QString &errorString)
+namespace {
+
+constexpr const char *kLaunchctl = "/bin/launchctl";
+// appended to a system daemon's name when the user domain has a job with the same label
+constexpr const char *kSystemSuffix = " [system]";
+
+enum class Domain { User, System };
+
+QString domainTarget(Domain domain)
 {
-    qCDebug(app) << "Setting service" << servieName << "to" << (enable ? "enabled" : "disabled");
-    QDBusInterface interface("org.deepin.SystemMonitorSystemServer",
-                             "/org/deepin/SystemMonitorSystemServer",
-                             "org.deepin.SystemMonitorSystemServer",
-                             QDBusConnection::systemBus());
-    QDBusReply<QString> retMsg = interface.call("setServiceEnable", servieName, enable);
-    errorString.clear();
-    if (!retMsg.isValid()) {
-        errorString = retMsg.error().message();
-    } else if (!retMsg.value().isEmpty()) {
-        errorString = retMsg.value();
+    return domain == Domain::System ? QStringLiteral("system")
+                                    : QStringLiteral("gui/%1").arg(getuid());
+}
+
+CFStringRef smDomain(Domain domain)
+{
+    return domain == Domain::System ? kSMDomainSystemLaunchd : kSMDomainUserLaunchd;
+}
+
+QString toQString(CFTypeRef value)
+{
+    if (!value || CFGetTypeID(value) != CFStringGetTypeID())
+        return {};
+    auto str = static_cast<CFStringRef>(value);
+    const CFIndex len = CFStringGetMaximumSizeForEncoding(CFStringGetLength(str), kCFStringEncodingUTF8) + 1;
+    QByteArray buf(static_cast<int>(len), '\0');
+    if (!CFStringGetCString(str, buf.data(), len, kCFStringEncodingUTF8))
+        return {};
+    return QString::fromUtf8(buf.constData());
+}
+
+qint64 toInt(CFTypeRef value, qint64 fallback = 0)
+{
+    if (!value || CFGetTypeID(value) != CFNumberGetTypeID())
+        return fallback;
+    qint64 n = fallback;
+    CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt64Type, &n);
+    return n;
+}
+
+bool toBool(CFTypeRef value, bool fallback)
+{
+    if (!value)
+        return fallback;
+    if (CFGetTypeID(value) == CFBooleanGetTypeID())
+        return CFBooleanGetValue(static_cast<CFBooleanRef>(value));
+    return toInt(value, fallback) != 0;
+}
+
+// labels that `launchctl print-disabled` reports as disabled
+QSet<QString> readDisabled(Domain domain)
+{
+    QProcess proc;
+    proc.start(kLaunchctl, {QStringLiteral("print-disabled"), domainTarget(domain)});
+    if (!proc.waitForFinished(5000))
+        return {};
+
+    // `"com.example.job" => disabled` (older releases print true/false)
+    static const QRegularExpression re(QStringLiteral("\"([^\"]+)\"\\s*=>\\s*(disabled|true)"));
+    QSet<QString> disabled;
+    auto it = re.globalMatch(QString::fromUtf8(proc.readAllStandardOutput()));
+    while (it.hasNext())
+        disabled.insert(it.next().captured(1));
+    return disabled;
+}
+
+SystemServiceEntry toEntry(CFDictionaryRef job, Domain domain, const QSet<QString> &disabled,
+                           const QString &name)
+{
+    const QString label = toQString(CFDictionaryGetValue(job, CFSTR("Label")));
+    const qint64 pid = toInt(CFDictionaryGetValue(job, CFSTR("PID")));
+    const qint64 lastExit = toInt(CFDictionaryGetValue(job, CFSTR("LastExitStatus")));
+    const bool onDemand = toBool(CFDictionaryGetValue(job, CFSTR("OnDemand")), true);
+
+    QString program = toQString(CFDictionaryGetValue(job, CFSTR("Program")));
+    if (program.isEmpty()) {
+        auto args = static_cast<CFArrayRef>(CFDictionaryGetValue(job, CFSTR("ProgramArguments")));
+        if (args && CFGetTypeID(args) == CFArrayGetTypeID() && CFArrayGetCount(args) > 0)
+            program = toQString(CFArrayGetValueAtIndex(args, 0));
     }
 
-    if (!errorString.isEmpty()) {
-        qCWarning(app) << QString("Set service %1 failed, error %1").arg(enable ? "enable" : "disable").arg(errorString);
-        return false;
+    SystemServiceEntry entry;
+    entry.setId(label);
+    entry.setSName(name);
+    entry.setUnitObjectPath(domainTarget(domain)); // the launchd domain, used by the actions
+    entry.setLoadState(QStringLiteral("loaded"));
+
+    if (pid > 0) {
+        entry.setActiveState(QStringLiteral("active"));
+        entry.setSubState(QStringLiteral("running"));
+        entry.setMainPID(static_cast<quint32>(pid));
+    } else if (lastExit != 0) {
+        entry.setActiveState(QStringLiteral("failed"));
+        entry.setSubState(QStringLiteral("failed"));
     } else {
-        qCDebug(app) << QString("Set service %1 ret: %2").arg(enable ? "enable" : "disable").arg(retMsg.value());
+        entry.setActiveState(QStringLiteral("inactive"));
+        entry.setSubState(QStringLiteral("waiting"));
+    }
+
+    const bool isDisabled = disabled.contains(label);
+    entry.setState(isDisabled ? QStringLiteral("disabled") : QStringLiteral("enabled"));
+    entry.setStartupType((!isDisabled && !onDemand) ? kServiceAutoStartup : kServiceManualStartup);
+
+    entry.setDescription(QStringLiteral("[%1] %2")
+                             .arg(domain == Domain::System ? QStringLiteral("system") : QStringLiteral("user"),
+                                  program));
+    entry.setCanStart(true);
+    entry.setCanStop(pid > 0);
+    entry.setCanReload(false);
+    return entry;
+}
+
+// Resolves a name from the table to its domain and label.
+bool resolve(const QString &name, Domain &domain, QString &label)
+{
+    if (name.endsWith(QLatin1String(kSystemSuffix))) {
+        domain = Domain::System;
+        label = name.left(name.size() - static_cast<int>(strlen(kSystemSuffix)));
         return true;
     }
+    for (Domain d : {Domain::User, Domain::System}) {
+        CFStringRef cfLabel = CFStringCreateWithCString(kCFAllocatorDefault, name.toUtf8().constData(),
+                                                        kCFStringEncodingUTF8);
+        CFDictionaryRef job = SMJobCopyDictionary(smDomain(d), cfLabel);
+        CFRelease(cfLabel);
+        if (job) {
+            CFRelease(job);
+            domain = d;
+            label = name;
+            return true;
+        }
+    }
+    return false;
 }
+
+ErrorContext makeError(const QString &title, const QString &message)
+{
+    ErrorContext ec;
+    ec.setCode(ErrorContext::kErrorTypeSystem);
+    ec.setErrorName(title);
+    ec.setErrorMessage(message);
+    return ec;
+}
+
+/**
+ * Runs launchctl on a job. System daemons need root: the command then goes through
+ * `osascript ... with administrator privileges`, which shows the standard macOS
+ * password prompt. Labels are checked against a strict pattern because they end up
+ * in a shell command.
+ */
+ErrorContext runLaunchctl(const QString &title, const QString &name, const QStringList &argsBefore)
+{
+    Domain domain;
+    QString label;
+    if (!resolve(name, domain, label))
+        return makeError(title, DApplication::translate("Service.Action", "Service not found: %1").arg(name));
+
+    static const QRegularExpression safeLabel(QStringLiteral("^[A-Za-z0-9._-]+$"));
+    if (!safeLabel.match(label).hasMatch())
+        return makeError(title, DApplication::translate("Service.Action", "Unsupported service name: %1").arg(label));
+
+    QStringList args = argsBefore;
+    args << QStringLiteral("%1/%2").arg(domainTarget(domain), label);
+
+    QProcess proc;
+    if (domain == Domain::System && geteuid() != 0) {
+        const QString command = QStringLiteral("%1 %2").arg(kLaunchctl, args.join(' '));
+        const QString script = QStringLiteral("do shell script \"%1\" with administrator privileges").arg(command);
+        proc.start(QStringLiteral("/usr/bin/osascript"), {QStringLiteral("-e"), script});
+    } else {
+        proc.start(kLaunchctl, args);
+    }
+
+    // the administrator prompt waits for the user
+    if (!proc.waitForFinished(5 * 60 * 1000)) {
+        proc.kill();
+        return makeError(title, DApplication::translate("Service.Action", "launchctl did not finish"));
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        QString message = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+        if (message.isEmpty())
+            message = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        if (message.isEmpty())
+            message = QStringLiteral("launchctl exit code %1").arg(proc.exitCode());
+        qCWarning(app) << "launchctl" << args << "failed:" << message;
+        return makeError(title, message);
+    }
+    return ErrorContext();
+}
+
+} // namespace
 
 CustomTimer::CustomTimer(ServiceManager *mgr, QObject *parent)
     : QObject(parent), m_mgr(mgr)
@@ -78,12 +255,9 @@ CustomTimer::CustomTimer(ServiceManager *mgr, QObject *parent)
 
 void CustomTimer::start(const QString &path)
 {
-    qCDebug(app) << "Starting custom timer for path" << path;
     connect(m_timer, &QTimer::timeout, this, [=]() {
-        qCDebug(app) << "Custom timer timeout for path" << path << "count" << m_cnt;
         SystemServiceEntry e = m_mgr->updateServiceEntry(path);
         if (m_cnt >= 6 || isFinalState(e.getActiveState().toLocal8Bit())) {
-            qCDebug(app) << "Stopping custom timer for path" << path;
             m_timer->stop();
             this->deleteLater();
         } else {
@@ -98,11 +272,6 @@ void CustomTimer::start(const QString &path)
 ServiceManager::ServiceManager(QObject *parent)
     : QObject(parent)
 {
-    qCDebug(app) << "ServiceManager object created";
-    UnitInfo::registerMetaType();
-    UnitFileInfo::registerMetaType();
-    EnvironmentFile::registerMetaType();
-
     qRegisterMetaType<QList<SystemServiceEntry>>("ServiceEntryList");
 
     m_worker = new ServiceManagerWorker();
@@ -110,13 +279,11 @@ ServiceManager::ServiceManager(QObject *parent)
     connect(this, &ServiceManager::beginUpdateList, m_worker, &ServiceManagerWorker::startJob);
     connect(&m_workerThread, &QThread::finished, m_worker, &QObject::deleteLater);
     connect(m_worker, &ServiceManagerWorker::resultReady, this, &ServiceManager::serviceListUpdated);
-    qCDebug(app) << "Starting worker thread";
     m_workerThread.start();
 }
 
 ServiceManager::~ServiceManager()
 {
-    qCDebug(app) << "ServiceManager object destroyed";
     m_workerThread.quit();
     m_workerThread.wait();
 }
@@ -127,451 +294,104 @@ void ServiceManager::updateServiceList()
     Q_EMIT beginUpdateList();
 }
 
+QList<SystemServiceEntry> ServiceManager::listServices()
+{
+    QList<SystemServiceEntry> list;
+    QSet<QString> userLabels;
+
+    for (Domain domain : {Domain::User, Domain::System}) {
+        CFArrayRef jobs = SMCopyAllJobDictionaries(smDomain(domain));
+        if (!jobs) {
+            qCWarning(app) << "SMCopyAllJobDictionaries failed for" << domainTarget(domain);
+            continue;
+        }
+        const QSet<QString> disabled = readDisabled(domain);
+
+        const CFIndex count = CFArrayGetCount(jobs);
+        for (CFIndex i = 0; i < count; ++i) {
+            auto job = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(jobs, i));
+            if (!job || CFGetTypeID(job) != CFDictionaryGetTypeID())
+                continue;
+            const QString label = toQString(CFDictionaryGetValue(job, CFSTR("Label")));
+            if (label.isEmpty())
+                continue;
+
+            QString name = label;
+            if (domain == Domain::User)
+                userLabels.insert(label);
+            else if (userLabels.contains(label))
+                name += QLatin1String(kSystemSuffix);
+
+            list << toEntry(job, domain, disabled, name);
+        }
+        CFRelease(jobs);
+    }
+
+    return list;
+}
+
+// macOS: launchd labels need no normalization
 QString ServiceManager::normalizeServiceId(const QString &id, const QString &param)
 {
-    qCDebug(app) << "Normalizing service id" << id << "with param" << param;
-    QString buf = id;
-    if (buf.endsWith(UnitTypeServiceSuffix)) {
-        if (buf.lastIndexOf('@') > 0) {
-            if (!param.isEmpty())
-                buf = QString("%1%2%3")
-                              .arg(buf.left(buf.lastIndexOf('@') + 1))
-                              .arg(param)
-                              .arg(UnitTypeServiceSuffix);
-        }
-    } else {
-        if (buf.endsWith('@') && !param.isEmpty()) {
-            buf = QString("%1%2%3").arg(buf).arg(param).arg(UnitTypeServiceSuffix);
-        } else {
-            buf = buf.append(UnitTypeServiceSuffix);
+    Q_UNUSED(param)
+    return id;
+}
+
+SystemServiceEntry ServiceManager::updateServiceEntry(const QString &id)
+{
+    SystemServiceEntry entry;
+    Domain domain;
+    QString label;
+    if (resolve(id, domain, label)) {
+        CFStringRef cfLabel = CFStringCreateWithCString(kCFAllocatorDefault, label.toUtf8().constData(),
+                                                        kCFStringEncodingUTF8);
+        CFDictionaryRef job = SMJobCopyDictionary(smDomain(domain), cfLabel);
+        CFRelease(cfLabel);
+        if (job) {
+            entry = toEntry(job, domain, readDisabled(domain), id);
+            CFRelease(job);
         }
     }
-    qCDebug(app) << "Normalized service id:" << buf;
 
-    return buf;
+    if (entry.getSName().isEmpty()) {
+        // no longer loaded in launchd
+        entry.setId(id);
+        entry.setSName(id);
+        entry.setLoadState(QStringLiteral("not-found"));
+        entry.setActiveState(QStringLiteral("inactive"));
+        entry.setSubState(QStringLiteral("dead"));
+    }
+
+    Q_EMIT serviceStatusUpdated(entry);
+    return entry;
 }
 
 ErrorContext ServiceManager::startService(const QString &id, const QString &param)
 {
-    qCDebug(app) << "Starting service" << id << "with param" << param;
-    ErrorContext ec {};
-    Systemd1ManagerInterface iface(DBUS_SYSTEMD1_SERVICE,
-                                   kSystemDObjectPath.path(),
-                                   QDBusConnection::systemBus());
-
-    auto buf = normalizeServiceId(id, param);
-    auto mode = UnitControlJobModeMap.value(kJobModeReplace);
-
-    auto oResult = iface.StartUnit(buf, mode);
-    ec = oResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to start service:" << buf << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-        return ec;
-    }
-    qCDebug(app) << "Successfully called StartUnit for" << buf;
-    QDBusObjectPath o = oResult.second;
-
-    if (id.endsWith("@"))
-        return ErrorContext();
-
-    oResult = iface.GetUnit(buf);
-    ec = oResult.first;
-    SystemServiceEntry entry;
-    if (ec) {
-        if (ec.getCode() == 3) {
-            qCDebug(app) << "GetUnit failed with code 3, normalizing path for" << buf;
-            auto o1 = Systemd1UnitInterface::normalizeUnitPath(buf);
-            entry = updateServiceEntry(o1.path());
-        } else {
-            qCWarning(app) << "Failed to get unit after start:" << buf << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-            return ec;
-        }
-    } else {
-        o = oResult.second;
-        entry = updateServiceEntry(o.path());
-    }
-
-    if (!isFinalState(entry.getActiveState().toLocal8Bit())) {
-        qCDebug(app) << "Service not in final state, starting timer for:" << buf;
-        auto *timer = new CustomTimer { this };
-        timer->start(o.path());
-    }
-
-    return ErrorContext();
+    Q_UNUSED(param)
+    return runLaunchctl(DApplication::translate("Service.Action", "Failed to start service"),
+                        id, {QStringLiteral("kickstart")});
 }
 
 ErrorContext ServiceManager::stopService(const QString &id)
 {
-    qCDebug(app) << "Stopping service" << id;
-    ErrorContext ec {};
-    Systemd1ManagerInterface iface(DBUS_SYSTEMD1_SERVICE,
-                                   kSystemDObjectPath.path(),
-                                   QDBusConnection::systemBus());
-
-    auto buf = normalizeServiceId(id);
-    auto mode = UnitControlJobModeMap.value(kJobModeReplace);
-
-    auto oResult = iface.StopUnit(buf, mode);
-    ec = oResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to stop service:" << buf << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-        return ec;
-    }
-    qCDebug(app) << "Successfully called StopUnit for" << buf;
-    QDBusObjectPath o = oResult.second;
-
-    if (id.endsWith("@"))
-        return ErrorContext();
-
-    oResult = iface.GetUnit(buf);
-    ec = oResult.first;
-    SystemServiceEntry entry;
-    if (ec) {
-        if (ec.getCode() == 3) {
-            qCDebug(app) << "GetUnit failed with code 3, normalizing path for" << buf;
-            auto o1 = Systemd1UnitInterface::normalizeUnitPath(buf);
-            entry = updateServiceEntry(o1.path());
-        } else {
-            qCWarning(app) << "Failed to get unit after stop:" << buf << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-            return ec;
-        }
-    } else {
-        o = oResult.second;
-        entry = updateServiceEntry(o.path());
-    }
-
-    if (!isFinalState(entry.getActiveState().toLocal8Bit())) {
-        qCDebug(app) << "Service not in final state, starting timer for:" << buf;
-        auto *timer = new CustomTimer { this };
-        timer->start(o.path());
-    }
-
-    return ErrorContext();
+    // stops the running instance; launchd may start a KeepAlive job again
+    return runLaunchctl(DApplication::translate("Service.Action", "Failed to stop service"),
+                        id, {QStringLiteral("kill"), QStringLiteral("SIGTERM")});
 }
 
 ErrorContext ServiceManager::restartService(const QString &id, const QString &param)
 {
-    qCDebug(app) << "Restarting service" << id << "with param" << param;
-    ErrorContext ec {};
-    Systemd1ManagerInterface iface(DBUS_SYSTEMD1_SERVICE,
-                                   kSystemDObjectPath.path(),
-                                   QDBusConnection::systemBus());
-
-    auto buf = normalizeServiceId(id, param);
-    auto mode = UnitControlJobModeMap.value(kJobModeReplace);
-
-    auto oResult = iface.RestartUnit(buf, mode);
-    ec = oResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to restart service:" << buf << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-        return ec;
-    }
-    qCDebug(app) << "Successfully called RestartUnit for" << buf;
-    QDBusObjectPath o = oResult.second;
-
-    if (id.endsWith("@"))
-        return ErrorContext();
-
-    oResult = iface.GetUnit(buf);
-    ec = oResult.first;
-    SystemServiceEntry entry;
-    if (ec) {
-        if (ec.getCode() == 3) {
-            qCDebug(app) << "GetUnit failed with code 3, normalizing path for" << buf;
-            auto o1 = Systemd1UnitInterface::normalizeUnitPath(buf);
-            entry = updateServiceEntry(o1.path());
-        } else {
-            qCWarning(app) << "Failed to get unit after restart:" << buf << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-            return ec;
-        }
-    } else {
-        o = oResult.second;
-        entry = updateServiceEntry(o.path());
-    }
-
-    if (!isFinalState(entry.getActiveState().toLocal8Bit())) {
-        qCDebug(app) << "Service not in final state, starting timer for:" << buf;
-        auto *timer = new CustomTimer { this };
-        timer->start(o.path());
-    }
-
-    return ErrorContext();
+    Q_UNUSED(param)
+    return runLaunchctl(DApplication::translate("Service.Action", "Failed to restart service"),
+                        id, {QStringLiteral("kickstart"), QStringLiteral("-k")});
 }
 
 ErrorContext ServiceManager::setServiceStartupMode(const QString &id, bool autoStart)
 {
-    qCDebug(app) << "Setting service startup mode for" << id << "to" << autoStart;
-    ErrorContext ec {};
-
-#ifdef USE_POLICYKIT1_AUTHORITy_API
-    // check sysv script
-
-    // enable/disable with EnableUnitFiles/DisableUnitFiles
-    Systemd1ManagerInterface mgrIf(DBUS_SYSTEMD1_SERVICE, kSystemDObjectPath.path(),
-                                   QDBusConnection::systemBus());
-    if (autoStart) {
-        auto re = mgrIf.EnableUnitFiles({ entry.getId() });
-        ec = re.first;
-        if (ec) {
-            qCWarning(app) << "Failed to enable unit files:" << ec.getErrorName() << ec.getErrorMessage();
-            return ec;
-        }
-        auto eResult = re.second;
-    } else {
-        auto re = mgrIf.DisableUnitFiles({ entry.getId() });
-        ec = re.first;
-        if (ec) {
-            qCWarning(app) << "Failed to disable unit files:" << ec.getErrorName() << ec.getErrorMessage();
-            return ec;
-        }
-        auto dResult = re.second;
-    }
-#else
-    qCDebug(app) << "Not using PolicyKit1, using pkexec/dbus backend";
-    auto errfmt = [=](ErrorContext &pe, decltype(errno) err, const QString &title, const QString &message = {}) -> ErrorContext & {
-        pe.setCode(ErrorContext::kErrorTypeSystem);
-        pe.setSubCode(err);
-        pe.setErrorName(title);
-        auto errmsg = (err != 0 ? QString("Error: [%1] %2").arg(err).arg(strerror(err)) : QString("Error: "));
-        if (!message.isEmpty()) {
-            errmsg = QString("%1 - %2").arg(errmsg).arg(message);
-        }
-        pe.setErrorMessage(errmsg);
-        return pe;
-    };
-    const QString title = QApplication::translate("Service.Action.Set.Startup.Mode",
-                                                  "Failed to set service startup type");
-    int rc {};
-    struct stat sbuf;
-
-    // check pkexec existence
-    errno = 0;
-    sbuf = {};
-    rc = stat(BIN_PKEXEC_PATH, &sbuf);
-    if (rc == -1) {
-        qCWarning(app) << "pkexec not found at:" << BIN_PKEXEC_PATH;
-        ec = errfmt(ec, errno, title, BIN_PKEXEC_PATH);
-        return ec;
-    }
-
-    // check systemctl existence
-    errno = 0;
-    sbuf = {};
-    rc = stat(BIN_SYSTEMCTL_PATH, &sbuf);
-    if (rc == -1) {
-        qCWarning(app) << "systemctl not found at:" << BIN_SYSTEMCTL_PATH;
-        ec = errfmt(ec, errno, title, BIN_SYSTEMCTL_PATH);
-        return ec;
-    }
-
-    QFile file("/var/lib/deepin/developer-mode/enabled");
-    bool developerMode = false;
-    if (file.open(QIODevice::ReadOnly)) {
-        QString lineStr = file.readLine();
-        developerMode = (!lineStr.isEmpty() && lineStr.trimmed() == "1");
-    }
-    qCDebug(app) << "Developer mode:" << (developerMode ? "enabled" : "disabled");
-
-    QProcess proc;
-    proc.setProcessChannelMode(QProcess::MergedChannels);
-    // {BIN_PKEXEC_PATH} {BIN_SYSTEMCTL_PATH} {enable/disable} {service}
-    QString action = autoStart ? "enable" : "disable";
-    bool useProcess = true;
-    if (developerMode) {
-        qCDebug(app) << "Using pkexec for service control";
-        proc.start(BIN_PKEXEC_PATH, { BIN_SYSTEMCTL_PATH, action, id });
-    } else {
-        // Bug 241793 非开发者模式，使用后端DBus服务设置启动方式
-#if 0
-        proc.start(BIN_SYSTEMCTL_PATH, {action, id});
-#else
-        useProcess = false;
-        QString errorString;
-        bool dbusRet = setServiceEnable(id, autoStart, errorString);
-        if (!dbusRet) {
-            errno = 0;
-            ErrorContext errCtx {};
-            errCtx = errfmt(errCtx, errno, title, errorString);
-            return errCtx;
-        }
-#endif
-    }
-
-    ErrorContext le {};
-    if (useProcess) {
-        proc.waitForFinished(-1);
-        auto exitStatus = proc.exitStatus();
-
-        if (exitStatus == QProcess::CrashExit) {
-            qCWarning(app) << "Process crashed while setting service startup mode";
-            errno = 0;
-            le = errfmt(le, errno, title, QApplication::translate("Service.Action.Set.Startup.Mode", "Error: Failed to set service startup type due to the crashed sub process."));
-            return le;
-        } else {
-            auto exitCode = proc.exitCode();
-            if (exitCode == 127 || exitCode == 126) {
-                qCWarning(app) << "Permission denied while setting service startup mode";
-                errno = EPERM;
-                le = errfmt(le, errno, title);
-                return le;
-            } else if (exitCode != 0) {
-                auto buf = proc.readAllStandardOutput();
-                qCWarning(app) << "Failed to set service startup mode. Output:" << buf;
-                errno = 0;
-                le = errfmt(le, errno, title, buf);
-                return le;
-            }
-        }
-    }
-
-    {
-        // success - refresh service stat -send signal
-
-        // special case, do nothing there
-        if (id.endsWith("@")) {
-            qCDebug(app) << "Service id ends with '@', returning early";
-            return ErrorContext();
-        }
-
-        Systemd1ManagerInterface mgrIf(DBUS_SYSTEMD1_SERVICE,
-                                       kSystemDObjectPath.path(),
-                                       QDBusConnection::systemBus());
-        auto buf = normalizeServiceId(id, {});
-        auto re = mgrIf.GetUnit(buf);
-        le = re.first;
-        if (le) {
-            if (le.getCode() == 3) {
-                qCDebug(app) << "GetUnit failed with code 3, normalizing path for" << buf;
-                auto o = Systemd1UnitInterface::normalizeUnitPath(buf);
-                updateServiceEntry(o.path());
-            } else {
-                qCWarning(app) << "Failed to get unit after setting startup mode:" << buf;
-                return le;
-            }
-        } else {
-            updateServiceEntry(re.second.path());
-        }
-    }
-#endif
-    return ErrorContext();
+    // enable/disable decides whether launchd loads the job at the next boot or login
+    return runLaunchctl(DApplication::translate("Service.Action", "Failed to set service startup type"),
+                        id, {autoStart ? QStringLiteral("enable") : QStringLiteral("disable")});
 }
 
-SystemServiceEntry ServiceManager::updateServiceEntry(const QString &opath)
-{
-    qCDebug(app) << "Updating service entry for path:" << opath;
-    ErrorContext ec;
-    SystemServiceEntry entry {};
-
-    Systemd1ManagerInterface mgrIf(DBUS_SYSTEMD1_SERVICE,
-                                   kSystemDObjectPath.path(),
-                                   QDBusConnection::systemBus());
-    Systemd1UnitInterface unitIf(DBUS_SYSTEMD1_SERVICE,
-                                 opath,
-                                 QDBusConnection::systemBus());
-    Systemd1ServiceInterface svcIf(DBUS_SYSTEMD1_SERVICE,
-                                   opath,
-                                   QDBusConnection::systemBus());
-
-    auto idResult = unitIf.getId();
-    ec = idResult.first;
-    QString id = idResult.second;
-    auto sname = id;
-    if (ec) {
-        qCWarning(app) << "Failed to get ID for path:" << opath << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully got ID:" << id << "for path:" << opath;
-        if (sname.endsWith(UnitTypeServiceSuffix)) {
-            sname.chop(strlen(UnitTypeServiceSuffix));
-        }
-        entry.setId(id);
-        entry.setSName(sname);
-    }
-
-    auto loadStateResult = unitIf.getLoadState();
-    ec = loadStateResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to get load state for:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully got load state:" << loadStateResult.second << "for:" << id;
-        entry.setLoadState(loadStateResult.second);
-    }
-
-    auto activeStateResult = unitIf.getActiveState();
-    ec = activeStateResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to get active state for:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully got active state:" << activeStateResult.second << "for:" << id;
-        entry.setActiveState(activeStateResult.second);
-    }
-
-    auto subStateResult = unitIf.getSubState();
-    ec = subStateResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to get sub state for:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully got sub state:" << subStateResult.second << "for:" << id;
-        entry.setSubState(subStateResult.second);
-    }
-
-    auto unitFileStateResult = mgrIf.GetUnitFileState(id);
-    ec = unitFileStateResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to get unit file state for:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully got unit file state:" << unitFileStateResult.second << "for:" << id;
-        entry.setState(unitFileStateResult.second);
-        entry.setStartupType(ServiceManager::getServiceStartupType(
-                entry.getSName(),
-                entry.getState()));
-    }
-
-    auto descResult = unitIf.getDescription();
-    ec = descResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to get description for:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully got description for:" << id;
-        entry.setDescription(descResult.second);
-    }
-
-    auto mainPIDResult = svcIf.getMainPID();
-    ec = mainPIDResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to get main PID for:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully got main PID:" << mainPIDResult.second << "for:" << id;
-        entry.setMainPID(mainPIDResult.second);
-    }
-
-    auto canStartResult = unitIf.canStart();
-    ec = canStartResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to check if unit can start:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully checked if unit can start:" << canStartResult.second << "for:" << id;
-        entry.setCanStart(canStartResult.second);
-    }
-
-    auto canStopResult = unitIf.canStop();
-    ec = canStopResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to check if unit can stop:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully checked if unit can stop:" << canStopResult.second << "for:" << id;
-        entry.setCanStop(canStopResult.second);
-    }
-
-    auto canReloadResult = unitIf.canReload();
-    ec = canReloadResult.first;
-    if (ec) {
-        qCWarning(app) << "Failed to check if unit can reload:" << id << "Error:" << ec.getErrorName() << ec.getErrorMessage();
-    } else {
-        qCDebug(app) << "Successfully checked if unit can reload:" << canReloadResult.second << "for:" << id;
-        entry.setCanReload(canReloadResult.second);
-    }
-
-    Q_EMIT serviceStatusUpdated(entry);
-
-    return entry;
-}
+#pragma clang diagnostic pop

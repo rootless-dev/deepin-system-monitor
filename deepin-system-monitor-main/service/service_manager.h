@@ -82,8 +82,12 @@ Q_SIGNALS:
     void serviceStatusUpdated(const SystemServiceEntry &entry);
 
 public:
-    SystemServiceEntry updateServiceEntry(const QString &opath);
+    // macOS: id is the service name shown in the table (a launchd label, see service_manager.cpp)
+    SystemServiceEntry updateServiceEntry(const QString &id);
     QString normalizeServiceId(const QString &id, const QString &param = {});
+
+    // Every launchd job of the system domain and of the user's GUI domain.
+    static QList<SystemServiceEntry> listServices();
 
 public Q_SLOTS:
     ErrorContext startService(const QString &id, const QString &param = {});

@@ -22,9 +22,6 @@ Q_SIGNALS:
 
 public Q_SLOTS:
     void startJob();
-
-private:
-    inline static QString readUnitDescriptionFromUnitFile(const QString &path);
 };
 
 #endif // SERVICE_MANAGER_WORKER_H

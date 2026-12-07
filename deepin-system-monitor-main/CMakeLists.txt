@@ -510,6 +510,7 @@ set(LIBS
     "-framework IOKit"
     "-framework AppKit"
     "-framework CoreWLAN"
+    "-framework ServiceManagement"
 )
 
 file(GLOB APP_TS_FILES LIST_DIRECTORIES false translations/*.ts)

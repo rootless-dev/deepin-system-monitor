@@ -404,16 +404,16 @@ void SystemServiceTableView::refreshServiceStatus(const QString sname)
     auto *mgr = ServiceManager::instance();
     Q_ASSERT(mgr != nullptr);
 
+    // macOS: services are addressed by their launchd label, not a systemd unit path
     auto sn = mgr->normalizeServiceId(sname);
-    auto o = Systemd1UnitInterface::normalizeUnitPath(sn);
     // get refreshed service entry
-    auto entry = mgr->updateServiceEntry(o.path());
+    auto entry = mgr->updateServiceEntry(sn);
 
     // if service's active state is in none final state, start a timer to pull new state Periodically
     if (!isFinalState(entry.getActiveState().toLocal8Bit())) {
         qCDebug(app) << "Service active state is not final";
         auto *timer = new CustomTimer(mgr, this);
-        timer->start(o.path());
+        timer->start(sn);
     }
 }
 

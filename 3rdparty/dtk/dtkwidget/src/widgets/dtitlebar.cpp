@@ -1187,6 +1187,16 @@ void DTitlebar::mousePressEvent(QMouseEvent *event)
         return;
     }
 
+#ifdef Q_OS_MACOS
+    // On Linux the window manager moves the window on mouseMoving(). macOS has no
+    // such hook, and the native titlebar sits under this widget, so hand the drag
+    // to AppKit (performWindowDragWithEvent) while the press event is current.
+    if (event->button() == Qt::LeftButton && window()->windowHandle()
+        && !window()->windowState().testFlag(Qt::WindowFullScreen)) {
+        window()->windowHandle()->startSystemMove();
+    }
+#endif
+
 #ifdef DTK_TITLE_DRAG_WINDOW
     Q_EMIT mousePosPressed(event->buttons(), event->globalPos());
 #endif
