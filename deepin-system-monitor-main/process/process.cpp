@@ -11,6 +11,7 @@
 #include "system/sys_info.h"
 #include "system/cpu_set.h"
 #include "system/netif_info_db.h"
+#include "system/nettop_monitor.h"
 #include "wm/wm_window_list.h"
 
 #include <QMap>
@@ -292,12 +293,12 @@ void Process::readProcessInfo()
     qulonglong sum_recv = 0;
     qulonglong sum_send = 0;
 
-    for (int i = 0; i < d->sockInodes.size(); ++i) {
-        SockIOStat sockIOStat;
-        bool result = NetifMonitor::instance()->getSockIOStatByInode(d->sockInodes[i], sockIOStat);
-        if (result) {
-            sum_recv += sockIOStat->rx_bytes;
-            sum_send += sockIOStat->tx_bytes;
+    // macOS: per-process traffic from nettop (see NettopMonitor)
+    {
+        quint64 rx = 0, tx = 0;
+        if (NettopMonitor::instance()->processTraffic(d->pid, rx, tx)) {
+            sum_recv = rx;
+            sum_send = tx;
         }
     }
     d->networkIOSample->addSample(new IOSampleFrame(d->uptime, {sum_recv, sum_send}));
@@ -453,29 +454,11 @@ void Process::readIO()
     d->cancelled_write_bytes = 0;
 }
 
-// socket handles (see SysInfo::readSockStat), used to attribute captured traffic
+// macOS: per-process traffic comes from NettopMonitor, so the socket handles that
+// attributed captured packets on Linux are not collected (listing every
+// descriptor of every process each refresh is expensive).
 void Process::readSockInodes()
 {
-    int size = proc_pidinfo(d->pid, PROC_PIDLISTFDS, 0, nullptr, 0);
-    if (size <= 0)
-        return;
-
-    QVector<proc_fdinfo> fds(size / static_cast<int>(sizeof(proc_fdinfo)) + 16);
-    size = proc_pidinfo(d->pid, PROC_PIDLISTFDS, 0, fds.data(), static_cast<int>(fds.size() * sizeof(proc_fdinfo)));
-    if (size <= 0)
-        return;
-    fds.resize(size / static_cast<int>(sizeof(proc_fdinfo)));
-
-    for (const proc_fdinfo &fd : fds) {
-        if (fd.proc_fdtype != PROX_FDTYPE_SOCKET)
-            continue;
-        socket_fdinfo si {};
-        if (proc_pidfdinfo(d->pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &si, sizeof(si)) < static_cast<int>(sizeof(si)))
-            continue;
-        const auto ino = static_cast<ino_t>(si.psi.soi_so);
-        if (!d->sockInodes.contains(ino))
-            d->sockInodes << ino;
-    }
 }
 
 bool Process::isValid() const
@@ -564,12 +547,12 @@ void Process::calculateProcessMetrics()
     qulonglong sum_recv = 0;
     qulonglong sum_send = 0;
 
-    for (int i = 0; i < d->sockInodes.size(); ++i) {
-        SockIOStat sockIOStat;
-        bool result = NetifMonitor::instance()->getSockIOStatByInode(d->sockInodes[i], sockIOStat);
-        if (result) {
-            sum_recv += sockIOStat->rx_bytes;
-            sum_send += sockIOStat->tx_bytes;
+    // macOS: per-process traffic from nettop (see NettopMonitor)
+    {
+        quint64 rx = 0, tx = 0;
+        if (NettopMonitor::instance()->processTraffic(d->pid, rx, tx)) {
+            sum_recv = rx;
+            sum_send = tx;
         }
     }
     d->networkIOSample->addSample(new IOSampleFrame(d->uptime, {sum_recv, sum_send}));

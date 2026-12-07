@@ -341,6 +341,7 @@ set(HPP_SYSTEM
     system/device_db.h
     system/sys_info.h
     system/wifi_info.h
+    system/nettop_monitor.h
     system/disk_stats.h
     system/diskio_info.h
     system/net_info.h
@@ -362,6 +363,7 @@ set(CPP_SYSTEM
     system/block_device_info_db.cpp
     system/sys_info.cpp
     system/wifi_info.mm
+    system/nettop_monitor.cpp
     system/disk_stats.cpp
     system/diskio_info.cpp
     system/net_info.cpp

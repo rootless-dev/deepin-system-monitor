@@ -5,6 +5,7 @@
 
 #include "net_info.h"
 #include "netif.h"
+#include "nettop_monitor.h"
 #include "common/common.h"
 #include "system/sys_info.h"
 #include "ddlog.h"
@@ -82,6 +83,12 @@ void NetInfo::resdNetInfo()
         b = true;
     }
     freeifaddrs(list);
+
+    // Without root, macOS reports 0 received bytes on every interface. Fall back to
+    // the per-process sum from nettop: the traffic of every process seen since it
+    // started, so "total received" covers less than the interface would since boot.
+    if (statSum->rx_bytes == 0)
+        statSum->rx_bytes = NettopMonitor::instance()->totalReceivedBytes();
     if (!b) {
         qCWarning(app) << "No network interface statistics found";
     }
