@@ -39,6 +39,13 @@ using INet6Addr = std::shared_ptr<struct inet_addr6_t>;
 class NetifInfoData;
 class NetifInfoDB;
 
+/**
+ * 64-bit traffic counters of an interface (IFMIB_IFDATA). The if_data that
+ * getifaddrs() returns has 32-bit counters that wrap at 4 GiB.
+ * Note: recent macOS reports 0 received bytes to processes without root.
+ */
+bool readInterfaceCounters(unsigned int ifindex, quint64 &rxBytes, quint64 &txBytes);
+
 class NetifInfo
 {
 public:

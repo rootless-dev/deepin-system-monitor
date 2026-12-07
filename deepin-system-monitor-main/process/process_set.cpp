@@ -19,8 +19,7 @@
 #include <DConfig>
 
 #include <errno.h>
-
-#define PROC_PATH "/proc"
+#include <libproc.h>
 
 using namespace common::error;
 DCORE_USE_NAMESPACE
@@ -142,7 +141,10 @@ void ProcessSet::mergeSubProcCpu(pid_t ppid, qreal &cpu)
 void ProcessSet::refresh()
 {
     qCDebug(app) << "Refreshing process set";
+    QWriteLocker locker(&m_lock);
+    m_writerThread = QThread::currentThreadId();
     scanProcess();
+    m_writerThread = nullptr;
 }
 
 void ProcessSet::scanProcess()
@@ -390,99 +392,65 @@ void ProcessSet::scanProcess()
 
 ProcessSet::Iterator::Iterator()
 {
-    // qCDebug(app) << "ProcessSet::Iterator created";
-    errno = 0;
-    auto *dp = opendir(PROC_PATH);
-    if (!dp) {
-        print_errno(errno, "open /proc failed");
+    int n = proc_listallpids(nullptr, 0);
+    if (n <= 0) {
+        print_errno(errno, "proc_listallpids failed");
         return;
     }
-    m_dir.reset(dp);
-
-    advance();
+    // the process table can grow between the two calls
+    m_pids.resize(n + 64);
+    n = proc_listallpids(m_pids.data(), static_cast<int>(m_pids.size() * sizeof(pid_t)));
+    m_pids.resize(qMax(0, n));
+    // pid 0 is kernel_task, which has no process data to show
+    m_pids.removeAll(0);
 }
 
 bool ProcessSet::Iterator::hasNext()
 {
-    return m_dirent && isdigit(m_dirent->d_name[0]);
+    return m_pos < m_pids.size();
 }
 
 Process ProcessSet::Iterator::next()
 {
-    if (m_dirent && isdigit(m_dirent->d_name[0])) {
-        auto pid = pid_t(atoi(m_dirent->d_name));
-        // qCDebug(app) << "Iterator returning next pid" << pid;
-        Process proc(pid);
-
-        advance();
-
-            return proc;
-    }
-
+    if (m_pos < m_pids.size())
+        return Process(m_pids[m_pos++]);
     return Process();
-}
-
-void ProcessSet::Iterator::advance()
-{
-    while ((m_dirent = readdir(m_dir.get()))) {
-        if (isdigit(m_dirent->d_name[0])) {
-            if (pid_t(atoi(m_dirent->d_name)) < 10) {
-                continue;
-            } else {
-                break;
-            }
-        }
-    }
-    // qCDebug(app) << "Iterator advanced to" << (m_dirent ? m_dirent->d_name : "end");
-    if (!m_dirent && errno) {
-        print_errno(errno, "read /proc failed");
-    }
 }
 
 std::weak_ptr<RecentProcStage> ProcessSet::getRecentProcStage(pid_t pid) const
 {
+    ReadGuard guard(this);
     return m_recentProcStage.value(pid);
 }
 
 const Process ProcessSet::getProcessById(pid_t pid) const
 {
-    return m_set[pid];
+    ReadGuard guard(this);
+    return m_set.value(pid);
 }
 
 QList<pid_t> ProcessSet::getPIDList() const
 {
-    // 当系统读取到的m_set为空时,通过keys()函数返回会造成段错误 原因是keys函数效率低下,会造成大量的内存拷贝
-    // 替换方案是
-    qCDebug(app) << "Getting PID list";
-    QList<pid_t> pidList {};
-    pidList.clear();
-    int size = m_set.size();
-    QMap<pid_t, Process>::key_iterator iterBegin = m_set.keyBegin();
-    for (;iterBegin != m_set.keyEnd(); ++iterBegin) {
-        pid_t tmpKey = *iterBegin;
-        pidList.append(tmpKey);
-        if (size != m_set.size())
-            break;
-    }
-    return pidList;
+    ReadGuard guard(this);
+    return m_set.keys();
 }
 
 void ProcessSet::removeProcess(pid_t pid)
 {
-    // qCDebug(app) << "Removing process with pid" << pid;
+    QWriteLocker locker(&m_lock);
     m_set.remove(pid);
 }
 
 void ProcessSet::updateProcessState(pid_t pid, char state)
 {
-    qCDebug(app) << "Updating process state for pid" << pid << "to" << state;
+    QWriteLocker locker(&m_lock);
     if (m_set.contains(pid))
         m_set[pid].setState(state);
 }
 
 void ProcessSet::updateProcessPriority(pid_t pid, int priority)
 {
-    qCDebug(app) << "Updating process priority for pid" << pid << "to" << priority;
+    QWriteLocker locker(&m_lock);
     if (m_set.contains(pid))
         m_set[pid].setPriority(priority);
 }
@@ -588,6 +556,7 @@ void ProcessSet::groupProcessesByAMInstance()
 
 AMInstanceGroup ProcessSet::getInstanceGroup(const QString &instancePath) const
 {
+    ReadGuard guard(this);
     return m_instanceGroups.value(instancePath);
 }
 

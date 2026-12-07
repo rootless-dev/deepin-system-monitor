@@ -12,7 +12,10 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <net/if_dl.h>
+#include <net/if_mib.h>
 #include <net/if_types.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
 
 using namespace DDLog;
 
@@ -53,6 +56,18 @@ QByteArray connectionTypeName(uint8_t ifiType, const QByteArray &ifname)
 
 namespace core {
 namespace system {
+
+bool readInterfaceCounters(unsigned int ifindex, quint64 &rxBytes, quint64 &txBytes)
+{
+    int mib[6] = {CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, static_cast<int>(ifindex), IFDATA_GENERAL};
+    struct ifmibdata data {};
+    size_t len = sizeof(data);
+    if (sysctl(mib, 6, &data, &len, nullptr, 0) != 0)
+        return false;
+    rxBytes = data.ifmd_data.ifi_ibytes;
+    txBytes = data.ifmd_data.ifi_obytes;
+    return true;
+}
 
 NetifInfo::NetifInfo() : d(new NetifInfoPrivate()) {}
 
@@ -103,6 +118,11 @@ void NetifInfo::updateLinkInfo(const struct ifaddrs *ifa)
         d->rx_dropped = data->ifi_iqdrops;
         d->tx_packets = data->ifi_opackets;
         d->tx_bytes = data->ifi_obytes;
+        quint64 rx = 0, tx = 0;
+        if (readInterfaceCounters(sdl->sdl_index, rx, tx)) {
+            d->rx_bytes = rx;
+            d->tx_bytes = tx;
+        }
         d->tx_errors = data->ifi_oerrors;
         d->collisions = data->ifi_collisions;
     }

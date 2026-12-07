@@ -22,22 +22,13 @@
 #include <memory>
 
 #include <unistd.h>
-#include <sys/stat.h>
-#include <dirent.h>
-#include <stdio.h>
 #include <string.h>
-#include <fcntl.h>
-
-#define PROC_PATH "/proc"
-#define PROC_STAT_PATH "/proc/%u/stat"
-#define PROC_STATUS_PATH "/proc/%u/status"
-#define PROC_STATM_PATH "/proc/%u/statm"
-#define PROC_CMDLINE_PATH "/proc/%u/cmdline"
-#define PROC_ENVIRON_PATH "/proc/%u/environ"
-#define PROC_IO_PATH "/proc/%u/io"
-#define PROC_FD_PATH "/proc/%u/fd"
-#define PROC_FD_NAME_PATH "/proc/%u/fd/%s"
-#define PROC_SCHEDSTAT_PATH "/proc/%u/schedstat"
+#include <sys/param.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
+#include <sys/resource.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
 
 using namespace common::alloc;
 using namespace common::init;
@@ -45,6 +36,55 @@ using namespace common::core;
 using namespace common::error;
 using namespace core::system;
 using namespace DDLog;
+
+/*
+ * macOS: process data comes from sysctl(KERN_PROC_PID / KERN_PROCARGS2), proc_pidinfo()
+ * and proc_pid_rusage() instead of /proc/[pid]/*. The reader functions keep their Linux
+ * names so callers are unchanged.
+ *
+ * Without root, macOS only exposes kinfo_proc (name, parent, owner, state, start time)
+ * for processes of other users; CPU time, memory, arguments and sockets are available
+ * for the current user's processes only.
+ *
+ * CPU times are stored in clock ticks (HZ, 100/s) like Linux jiffies, which is the unit
+ * CPUSet uses for the system totals.
+ */
+namespace {
+
+bool readKinfo(pid_t pid, struct kinfo_proc &kp)
+{
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    size_t len = sizeof(kp);
+    if (sysctl(mib, 4, &kp, &len, nullptr, 0) != 0 || len == 0)
+        return false;
+    return kp.kp_proc.p_pid == pid;
+}
+
+// Mach absolute time units (what proc_taskinfo reports on Apple Silicon) to clock ticks.
+unsigned long long machToTicks(uint64_t machTime)
+{
+    static mach_timebase_info_data_t tb = [] {
+        mach_timebase_info_data_t info {};
+        mach_timebase_info(&info);
+        return info;
+    }();
+    const long double ns = static_cast<long double>(machTime) * tb.numer / tb.denom;
+    return static_cast<unsigned long long>(ns * HZ / 1000000000.0L);
+}
+
+char linuxState(char pstat)
+{
+    switch (pstat) {
+    case SRUN: return 'R';
+    case SSLEEP: return 'S';
+    case SSTOP: return 'T';
+    case SZOMB: return 'Z';
+    case SIDL: return 'I';
+    default: return '?';
+    }
+}
+
+} // namespace
 
 namespace core {
 namespace process {
@@ -270,433 +310,172 @@ void Process::readProcessInfo()
     qCDebug(app) << "Finished reading full info for pid" << d->pid << "valid:" << d->valid;
 }
 
-// read /proc/[pid]/stat
+// name, state, parent, nice, start time; CPU times and threads when permitted
 bool Process::readStat()
 {
-    qCDebug(app) << "Reading stat for pid" << d->pid;
-    bool ok {true};
-    char path[256];
-    QByteArray buf;
-    int fd, rc;
-    ssize_t sz;
-    char *pos, *begin;
+    struct kinfo_proc kp {};
+    if (!readKinfo(d->pid, kp))
+        return false;
 
-    buf.reserve(1025);
+    // p_comm is cut at 16 chars; proc_name() has the full name for our own processes
+    char name[2 * MAXCOMLEN + 1] {};
+    if (proc_name(d->pid, name, sizeof(name)) > 0)
+        d->name = QString::fromUtf8(name);
+    else
+        d->name = QString::fromUtf8(kp.kp_proc.p_comm);
 
-    errno = 0;
-    sprintf(path, PROC_STAT_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        qCWarning(app) << "Cannot access stat file for process" << d->pid;
-        return !ok;
-    }
-        
-    // open /proc/[pid]/stat
-    if ((fd = open(path, O_RDONLY)) < 0) {
-        qCWarning(app) << "Failed to open stat file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
-        return !ok;
-    }
+    d->state = linuxState(kp.kp_proc.p_stat);
+    d->ppid = kp.kp_eproc.e_ppid;
+    d->pgid = kp.kp_eproc.e_pgid;
+    d->nice = kp.kp_proc.p_nice;
+    d->priority = d->nice;
 
-    // read data
-    sz = read(fd, buf.data(), 1024);
-    close(fd);
-    if (sz < 0) {
-        qCWarning(app) << "Failed to read stat file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("read %1 failed").arg(path));
-        return !ok;
-    }
-    buf.data()[sz] = '\0';
+    // start time in clock ticks since boot, like field 22 of /proc/[pid]/stat
+    const timeval btime = SysInfo::instance()->btime();
+    const timeval &st = kp.kp_proc.p_starttime;
+    const long double sinceBoot = (st.tv_sec - btime.tv_sec) + (st.tv_usec - btime.tv_usec) / 1e6L;
+    d->start_time = sinceBoot > 0 ? static_cast<unsigned long long>(sinceBoot * HZ) : 0;
 
-    // get process name between (...)
-    begin = strchr(buf.data(), '(');
-    begin += 1;
-
-    pos = strrchr(buf.data(), ')');
-    if (!pos) {
-        qCWarning(app) << "Invalid stat file format for process" << d->pid;
-        return !ok;
+    struct proc_taskinfo ti {};
+    if (proc_pidinfo(d->pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) == static_cast<int>(sizeof(ti))) {
+        d->utime = machToTicks(ti.pti_total_user);
+        d->stime = machToTicks(ti.pti_total_system);
+        d->nthreads = static_cast<unsigned int>(ti.pti_threadnum);
     }
 
-    *pos = '\0';
-    // process name (may be truncated by kernel if it's too long)
-    d->name = QByteArray(begin);
-
-    pos += 2;
-
-    //****************3**4**5***********************************14***15**
-    rc = sscanf(pos, "%c %d %d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu"
-                //*16***17******19*20******22************************************
-                " %lld %lld %*d %d %u %*u %llu %*u %*u %*u %*u %*u %*u %*u %*u"
-                //********************************39*40*41******43***44**********
-                " %*u %*u %*u %*u %*u %*u %*u %*u %u %u %u %*u %llu %lld\n",
-                &d->state, // 3
-                &d->ppid, // 4
-                &d->pgid, // 5
-                &d->utime, // 14
-                &d->stime, // 15
-                &d->cutime, // 16
-                &d->cstime, // 17
-                &d->nice, // 19
-                &d->nthreads, // 20
-                &d->start_time, // 22
-                &d->processor, // 39
-                &d->rt_prio, // 40
-                &d->policy, // 41
-                &d->guest_time, // 43
-                &d->cguest_time); // 44
-    if (rc < 15) {
-        qCWarning(app) << "Failed to parse stat file for process" << d->pid << "Parsed fields:" << rc;
-        return !ok;
-    }
-    // have guest & cguest time
-    if (rc < 17) {
-        d->guest_time = d->cguest_time = 0;
-    }
-
-    qCDebug(app) << "Successfully read stat for pid" << d->pid;
-    return ok;
+    return true;
 }
 
-// read /proc/[pid]/cmdline
+// KERN_PROCARGS2 layout: argc, exec path, padding NULs, argv[0..argc-1], envp[...]
+static bool readProcArgs(pid_t pid, QByteArrayList *argv, QHash<QString, QString> *env)
+{
+    int argmax = 0;
+    size_t len = sizeof(argmax);
+    int mibMax[2] = {CTL_KERN, KERN_ARGMAX};
+    if (sysctl(mibMax, 2, &argmax, &len, nullptr, 0) != 0 || argmax <= 0)
+        return false;
+
+    QByteArray buf(argmax, '\0');
+    len = static_cast<size_t>(argmax);
+    int mib[3] = {CTL_KERN, KERN_PROCARGS2, pid};
+    if (sysctl(mib, 3, buf.data(), &len, nullptr, 0) != 0 || len < sizeof(int))
+        return false;
+
+    int argc = 0;
+    memcpy(&argc, buf.constData(), sizeof(argc));
+    const char *cur = buf.constData() + sizeof(argc);
+    const char *end = buf.constData() + len;
+
+    // skip the executable path and the NUL padding after it
+    while (cur < end && *cur)
+        ++cur;
+    while (cur < end && !*cur)
+        ++cur;
+
+    for (int i = 0; i < argc && cur < end; ++i) {
+        const QByteArray arg(cur);
+        if (argv)
+            *argv << arg;
+        cur += arg.size() + 1;
+    }
+
+    while (env && cur < end && *cur) {
+        const QByteArray kv(cur);
+        cur += kv.size() + 1;
+        const int eq = kv.indexOf('=');
+        if (eq > 0)
+            (*env)[QString::fromLocal8Bit(kv.left(eq))] = QString::fromLocal8Bit(kv.mid(eq + 1));
+    }
+    return true;
+}
+
 bool Process::readCmdline()
 {
-    qCDebug(app) << "Reading cmdline for pid" << d->pid;
-    bool ok = true;
-    char path[128] {};
-    const size_t bsiz = 4096;
-    QByteArray cmd;
-    cmd.reserve(bsiz);
-    size_t nb;
-    char *begin, *cur, *end;
-
-    sprintf(path, PROC_CMDLINE_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        qCWarning(app) << "Cannot access cmdline file for process" << d->pid;
-        return !ok;
-    }
-
-    errno = 0;
-    // open /proc/[pid]/cmdline
-    uFile fp(fopen(path, "r"));
-    if (!fp) {
-        qCWarning(app) << "Failed to open cmdline file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
-        return !ok;
-    }
-
-    nb = fread(cmd.data(), 1, bsiz - 1, fp.get());
-    if (ferror(fp.get())) {
-        qCWarning(app) << "Failed to read cmdline file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("read %1 failed").arg(path));
-        return !ok;
-    }
-
-    cmd.data()[nb] = '\0';
-
-    begin = cur = cmd.data();
-    end = cmd.data() + nb;
-    while (cur < end) {
-        // cmdline may sperarted by null character
-        if (*cur == '\0') {
-            QByteArray buf(begin);
-            d->cmdline << buf;
-            begin = cur + 1;
-        }
-        ++cur;
-    }
-    if (begin < end) {
-        QByteArray buf(begin);
-        d->cmdline << buf;
-    }
-
-    qCDebug(app) << "Successfully read cmdline for pid" << d->pid;
-    return ok;
+    d->cmdline.clear();
+    // other users' processes refuse KERN_PROCARGS2: leave the command line empty
+    readProcArgs(d->pid, &d->cmdline, nullptr);
+    return true;
 }
 
-// read /proc/[pid]/environ
 void Process::readEnviron()
 {
-    qCDebug(app) << "Reading environ for pid" << d->pid;
-    const size_t sz = 1024;
-    char path[128] {};
-    ssize_t nb;
-    QByteArray sbuf {};
-    char buf[sz + 1] {};
-    int fd;
-
-    sprintf(path, PROC_ENVIRON_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        // qCWarning(app) << "Cannot access environment file for process" << d->pid;
-        return;
-    }
-
-    errno = 0;
-    // open /proc/[pid]/environ
-    fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        qCWarning(app) << "Failed to open environment file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
-        return;
-    }
-
-    while ((nb = read(fd, buf, sz)) > 0) {
-        buf[nb] = '\0';
-        sbuf.append(buf, int(nb));
-    }
-    close(fd);
-
-    if (nb < 0 || (nb == 0 && errno != 0)) {
-        qCWarning(app) << "Failed to read environment file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("read %1 failed").arg(path));
-        return;
-    }
-
-    if (sbuf.size() > 0) {
-        qCDebug(app) << "Processing environment variables for pid" << d->pid;
-        auto elist = sbuf.split('\0');
-        for (auto it : elist) {
-            // it: name=value pair
-            auto kvp = it.split('=');
-            if (kvp.size() == 2) {
-                d->environ[kvp[0]] = kvp[1];
-            }
-        }
-    }
-    qCDebug(app) << "Finished reading environ for pid" << d->pid;
+    readProcArgs(d->pid, nullptr, &d->environ);
 }
 
-// read /proc/[pid]/schedstat
 void Process::readSchedStat()
 {
-    qCDebug(app) << "Reading schedstat for pid" << d->pid;
-    const size_t bsiz = 1024;
-    QByteArray buf;
-    char path[128];
-    int fd, rc;
-    ssize_t n;
-    unsigned long long wtime = 0;
-
-    buf.reserve(bsiz);
-    sprintf(path, PROC_SCHEDSTAT_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        qCWarning(app) << "Cannot access schedstat file for process" << d->pid;
-        return;
-    }
-
-    errno = 0;
-    // open /proc/[pid]/schedstat
-    if ((fd = open(path, O_RDONLY)) < 0) {
-        qCWarning(app) << "Failed to open schedstat file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
-        return;
-    }
-
-    n = read(fd, buf.data(), bsiz - 1);
-    close(fd);
-
-    if (n < 0) {
-        qCWarning(app) << "Failed to read schedstat file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("read %1 failed").arg(path));
-        return;
-    }
-
-    buf.data()[n] = '\0';
-    rc = sscanf(buf.data(), "%*u %llu %*d", &wtime);
-    if (rc == 1) {
-        d->wtime = wtime * HZ / 1000000000;
-        qCDebug(app) << "Successfully parsed schedstat for pid" << d->pid;
-    } else {
-        qCWarning(app) << "Failed to parse schedstat file for process" << d->pid;
-    }
-    qCDebug(app) << "Finished reading schedstat for pid" << d->pid;
+    // macOS does not account run-queue wait time per process
+    d->wtime = 0;
 }
 
-// read /proc/[pid]/status
+// owner and group ids
 bool Process::readStatus()
 {
-    bool ok {true};
-    const size_t bsiz = 256;
-    QByteArray buf;
-    char path[128];
+    struct kinfo_proc kp {};
+    if (!readKinfo(d->pid, kp))
+        return false;
 
-    buf.reserve(bsiz);
-    sprintf(path, PROC_STATUS_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        qCWarning(app) << "Cannot access status file for process" << d->pid;
-        return !ok;
-    }
-
-    errno = 0;
-    uFile fp(fopen(path, "r"));
-    // open /proc/[pid]/status
-    if (!fp) {
-        qCWarning(app) << "Failed to open status file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
-        return !ok;
-    }
-
-    // scan each line
-    while (fgets(buf.data(), bsiz, fp.get())) {
-        if (!strncmp(buf.data(), "Umask:", 6)) {
-            sscanf(buf.data() + 7, "%u", &d->mask);
-        } else if (!strncmp(buf.data(), "State:", 6)) {
-            sscanf(buf.data() + 7, "%c %*s", &d->state);
-        } else if (!strncmp(buf.data(), "Uid:", 4)) {
-            sscanf(buf.data() + 5, "%u %u %u %u",
-                   &d->uid,
-                   &d->euid,
-                   &d->suid,
-                   &d->fuid);
-        } else if (!strncmp(buf.data(), "Gid:", 4)) {
-            sscanf(buf.data() + 5, "%u %u %u %u",
-                   &d->gid,
-                   &d->egid,
-                   &d->sgid,
-                   &d->fgid);
-        }
-    }
-
-    if (ferror(fp.get())) {
-        qCWarning(app) << "Failed to read status file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("read %1 failed").arg(path));
-        return !ok;
-    }
-
-    qCDebug(app) << "Successfully read status for pid" << d->pid;
-    return ok;
+    d->state = linuxState(kp.kp_proc.p_stat);
+    d->uid = kp.kp_eproc.e_pcred.p_ruid;
+    d->euid = kp.kp_eproc.e_ucred.cr_uid;
+    d->suid = kp.kp_eproc.e_pcred.p_svuid;
+    d->fuid = d->euid;
+    d->gid = kp.kp_eproc.e_pcred.p_rgid;
+    d->egid = kp.kp_eproc.e_ucred.cr_groups[0];
+    d->sgid = kp.kp_eproc.e_pcred.p_svgid;
+    d->fgid = d->egid;
+    return true;
 }
 
-// read /proc/[pid]/statm
+// memory, in kB. "Memory" is the physical footprint, which is what Activity Monitor shows.
 bool Process::readStatm()
 {
-    bool ok {true};
-    int fd;
-    const size_t bsiz = 1024;
-    char path[128] {}, buf[bsiz + 1] {};
-    ssize_t nr;
+    struct rusage_info_v4 ru {};
+    if (proc_pid_rusage(d->pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&ru)) == 0)
+        d->rss = ru.ri_phys_footprint >> 10;
 
-    sprintf(path, PROC_STATM_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        qCWarning(app) << "Cannot access statm file for process" << d->pid;
-        return !ok;
-    }
+    struct proc_taskinfo ti {};
+    if (proc_pidinfo(d->pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) == static_cast<int>(sizeof(ti)))
+        d->vmsize = ti.pti_virtual_size >> 10;
 
-    errno = 0;
-    // open /proc/[pid]/statm
-    if ((fd = open(path, O_RDONLY)) < 0) {
-        qCWarning(app) << "Failed to open statm file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
-        return !ok;
-    }
-
-    nr = read(fd, buf, bsiz);
-    close(fd);
-    if (nr < 0) {
-        qCWarning(app) << "Failed to read statm file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("read %1 failed").arg(path));
-        return !ok;
-    }
-
-    buf[nr] = '\0';
-    // get resident set size & resident shared size in pages
-    nr = sscanf(buf, "%llu %llu %llu", &d->vmsize, &d->rss, &d->shm);
-    if (nr != 3) {
-        d->vmsize = 0;
-        d->rss = 0;
-        d->shm = 0;
-        qCWarning(app) << "Failed to parse statm file for process" << d->pid;
-        print_errno(errno, QString("read %1 failed").arg(path));
-    } else {
-        // convert to kB
-        d->vmsize <<= kb_shift;
-        d->rss <<= kb_shift;
-        d->shm <<= kb_shift;
-    }
-    return ok;
+    d->shm = 0;
+    return true;
 }
 
-// read /proc/[pid]/io
+// disk I/O since the process started
 void Process::readIO()
 {
-    const size_t bsiz = 128;
-    char path[128], buf[bsiz];
-
-    sprintf(path, PROC_IO_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        // qCWarning(app) << "Cannot access IO file for process" << d->pid;
+    struct rusage_info_v4 ru {};
+    if (proc_pid_rusage(d->pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&ru)) != 0)
         return;
-    }
-
-    errno = 0;
-    // open /proc/[pid]/io
-    uFile fp(fopen(path, "r"));
-    if (!fp) {
-        qCWarning(app) << "Failed to open IO file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
-        return;
-    }
-
-    // scan each line
-    while (fgets(buf, bsiz, fp.get())) {
-        if (!strncmp(buf, "read_bytes", 10)) {
-            sscanf(buf + 12, "%llu", &d->read_bytes);
-        } else if (!strncmp(buf, "write_bytes", 11)) {
-            sscanf(buf + 13, "%llu", &d->write_bytes);
-        } else if (!strncmp(buf, "cancelled_write_bytes", 21)) {
-            sscanf(buf + 23, "%llu", &d->cancelled_write_bytes);
-        }
-    }
-    if (ferror(fp.get())) {
-        qCWarning(app) << "Failed to read IO file for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("read %1 failed").arg(path));
-    }
-
-    qCDebug(app) << "Finished reading IO for pid" << d->pid;
+    d->read_bytes = ru.ri_diskio_bytesread;
+    d->write_bytes = ru.ri_diskio_byteswritten;
+    d->cancelled_write_bytes = 0;
 }
 
-// read /proc/[pid]/fd
+// socket handles (see SysInfo::readSockStat), used to attribute captured traffic
 void Process::readSockInodes()
 {
-    struct dirent *dp;
-    char path[128], fdp[256 + 32];
-    struct stat sbuf;
-
-    sprintf(path, PROC_FD_PATH, d->pid);
-    if(access(path, R_OK) != 0) {
-        // qCWarning(app) << "Cannot access fd directory for process" << d->pid;
+    int size = proc_pidinfo(d->pid, PROC_PIDLISTFDS, 0, nullptr, 0);
+    if (size <= 0)
         return;
-    }
 
-    errno = 0;
-    // open /proc/[pid]/fd dir
-    uDir dir(opendir(path));
-    if (!dir) {
-        qCWarning(app) << "Failed to open fd directory for process" << d->pid << "Error:" << strerror(errno);
-        print_errno(errno, QString("open %1 failed").arg(path));
+    QVector<proc_fdinfo> fds(size / static_cast<int>(sizeof(proc_fdinfo)) + 16);
+    size = proc_pidinfo(d->pid, PROC_PIDLISTFDS, 0, fds.data(), static_cast<int>(fds.size() * sizeof(proc_fdinfo)));
+    if (size <= 0)
         return;
-    }
+    fds.resize(size / static_cast<int>(sizeof(proc_fdinfo)));
 
-    // enumerate each entry
-    while ((dp = readdir(dir.get()))) {
-        // only if entry name starts with a digit
-        if (isdigit(dp->d_name[0])) {
-            // open /proc/[pid]/fd/[fd]
-            sprintf(fdp, PROC_FD_NAME_PATH, d->pid, dp->d_name);
-            memset(&sbuf, 0, sizeof(struct stat));
-            if (!stat(fdp, &sbuf)) {
-                // get inode if it's a socket descriptor
-                if (S_ISSOCK(sbuf.st_mode)) {
-                    // not append repeat data, may memory leak.
-                    if (!d->sockInodes.contains(sbuf.st_ino)) {
-                        d->sockInodes << sbuf.st_ino;
-                    }
-                }
-            } // ::if(stat)
-        } // ::if(isdigit)
-    } // ::while(readdir)
-    // if (errno) {
-    //     print_errno(errno, QString("read %1 failed").arg(path));
-    // }
+    for (const proc_fdinfo &fd : fds) {
+        if (fd.proc_fdtype != PROX_FDTYPE_SOCKET)
+            continue;
+        socket_fdinfo si {};
+        if (proc_pidfdinfo(d->pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &si, sizeof(si)) < static_cast<int>(sizeof(si)))
+            continue;
+        const auto ino = static_cast<ino_t>(si.psi.soi_so);
+        if (!d->sockInodes.contains(ino))
+            d->sockInodes << ino;
+    }
 }
 
 bool Process::isValid() const
