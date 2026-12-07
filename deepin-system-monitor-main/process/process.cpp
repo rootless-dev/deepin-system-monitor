@@ -12,6 +12,7 @@
 #include "system/cpu_set.h"
 #include "system/netif_info_db.h"
 #include "system/nettop_monitor.h"
+#include "process/ps_snapshot.h"
 #include "wm/wm_window_list.h"
 
 #include <QMap>
@@ -338,10 +339,15 @@ bool Process::readStat()
     d->start_time = sinceBoot > 0 ? static_cast<unsigned long long>(sinceBoot * HZ) : 0;
 
     struct proc_taskinfo ti {};
+    PsSnapshot::Entry ps;
     if (proc_pidinfo(d->pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) == static_cast<int>(sizeof(ti))) {
         d->utime = machToTicks(ti.pti_total_user);
         d->stime = machToTicks(ti.pti_total_system);
         d->nthreads = static_cast<unsigned int>(ti.pti_threadnum);
+    } else if (PsSnapshot::instance()->lookup(d->pid, ps)) {
+        // another user's process: /bin/ps (setuid root) only gives user + system together
+        d->utime = ps.cpuTicks;
+        d->stime = 0;
     }
 
     return true;
@@ -432,12 +438,17 @@ bool Process::readStatus()
 bool Process::readStatm()
 {
     struct rusage_info_v4 ru {};
-    if (proc_pid_rusage(d->pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&ru)) == 0)
-        d->rss = ru.ri_phys_footprint >> 10;
-
     struct proc_taskinfo ti {};
-    if (proc_pidinfo(d->pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) == static_cast<int>(sizeof(ti)))
-        d->vmsize = ti.pti_virtual_size >> 10;
+    PsSnapshot::Entry ps;
+    if (proc_pid_rusage(d->pid, RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&ru)) == 0) {
+        d->rss = ru.ri_phys_footprint >> 10;
+        if (proc_pidinfo(d->pid, PROC_PIDTASKINFO, 0, &ti, sizeof(ti)) == static_cast<int>(sizeof(ti)))
+            d->vmsize = ti.pti_virtual_size >> 10;
+    } else if (PsSnapshot::instance()->lookup(d->pid, ps)) {
+        // another user's process: resident size from /bin/ps (setuid root)
+        d->rss = ps.rssKb;
+        d->vmsize = ps.vszKb;
+    }
 
     d->shm = 0;
     return true;

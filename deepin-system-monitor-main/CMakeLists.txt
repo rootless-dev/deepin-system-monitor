@@ -275,6 +275,7 @@ set(HPP_PROCESS
     process/private/process_p.h
     process/process.h
     process/process_set.h
+    process/ps_snapshot.h
     process/process_icon.h
     process/process_icon_cache.h
     process/process_name.h
@@ -290,6 +291,7 @@ set(HPP_PROCESS
 set(CPP_PROCESS
     process/process.cpp
     process/process_set.cpp
+    process/ps_snapshot.cpp
     process/process_icon.cpp
     process/process_icon_cache.cpp
     process/process_name.cpp

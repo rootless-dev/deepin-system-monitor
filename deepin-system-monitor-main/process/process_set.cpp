@@ -11,6 +11,7 @@
 #include "system_service_client.h"
 #include "process/private/process_p.h"
 #include "am_icon_manager.h"
+#include "ps_snapshot.h"
 // #include "settings.h"
 
 #include <QDebug>
@@ -153,6 +154,9 @@ void ProcessSet::scanProcess()
     timer.start();
 
     qCInfo(app) << "Scanning processes";
+
+    // CPU and memory of other users' processes, which macOS only reveals to root
+    PsSnapshot::instance()->refresh();
 
     if (m_useSystemService) {
         qCInfo(app) << "Using DKapture enhanced scanning";
