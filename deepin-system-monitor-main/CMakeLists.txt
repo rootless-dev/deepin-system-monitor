@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
 
 project(deepin-system-monitor LANGUAGES C CXX OBJCXX)
 
+# Objective-C++ sources rely on ARC for Cocoa object lifetimes
+set(CMAKE_OBJCXX_FLAGS "${CMAKE_OBJCXX_FLAGS} -fobjc-arc")
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
@@ -189,6 +192,7 @@ set(HPP_GUI
     gui/main_window.h
     gui/process_table_view.h
     gui/process_page_widget.h
+    gui/mac_sidebar_glass.h
     gui/service_name_sub_input_dialog.h
     gui/system_service_table_view.h
     gui/system_service_page_widget.h
@@ -235,6 +239,7 @@ set(CPP_GUI
     gui/main_window.cpp
     gui/system_service_page_widget.cpp
     gui/process_page_widget.cpp
+    gui/mac_sidebar_glass.mm
     gui/service_name_sub_input_dialog.cpp
     gui/process_table_view.cpp
     gui/dialog/error_dialog.cpp

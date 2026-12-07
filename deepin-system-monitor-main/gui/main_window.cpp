@@ -30,6 +30,7 @@
 #include <QDBusConnectionInterface>
 #include <QJsonObject>
 #include <QActionGroup>
+#include "mac_sidebar_glass.h"
 
 using namespace core::process;
 using namespace common::init;
@@ -242,6 +243,9 @@ void MainWindow::initUI()
     m_pages->addWidget(m_svcPage);
     m_pages->addWidget(m_accountProcPage);
     m_tbShadow->raise();
+
+    // macOS: frosted glass behind the monitor column of the process page
+    new MacSidebarGlass(this, m_pages, m_procPage, m_procPage->rightPanel());
 
     installEventFilter(this);
     qCDebug(app) << "MainWindow created";

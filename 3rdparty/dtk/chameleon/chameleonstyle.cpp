@@ -4,6 +4,9 @@
  */
 #include "chameleonstyle.h"
 #include "common.h"
+#ifdef Q_OS_MACOS
+#include "macblur.h"
+#endif
 
 #include <DNativeSettings>
 #include <DStyleOption>
@@ -657,6 +660,18 @@ void ChameleonStyle::drawPrimitive(QStyle::PrimitiveElement pe, const QStyleOpti
         return;
     }
     case PE_PanelMenu: {
+#ifdef Q_OS_MACOS
+        if (hasMacMenuBlur(w) && opt->palette.window().color().isValid()) {
+            // tint over the native blur, inside its rounded corners
+            QColor color = opt->palette.window().color();
+            color.setAlphaF(0.3);
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(color);
+            p->drawRoundedRect(QRectF(opt->rect), kMacMenuRadius, kMacMenuRadius);
+            break;
+        }
+#endif
         if (opt->palette.window().color().isValid()
                 && DWindowManagerHelper::instance()->hasBlurWindow()) {
             QColor color = opt->palette.window().color();
@@ -3151,7 +3166,12 @@ ChameleonMovementAnimation *ChameleonStyle::drawMenuItemBackground(const QStyleO
             QColor c = color.color();
 
             // 未开启窗口混成时不应该设置背景色的alpha通道，应当显示纯色背景(设置StyleSheet时，不加载此设置，防止alpha通道等对其造成影响)
-            if (DWindowManagerHelper::instance()->hasComposite()
+            // macOS always composites; blurred menus need the same translucent items
+            bool composited = DWindowManagerHelper::instance()->hasComposite();
+#ifdef Q_OS_MACOS
+            composited = composited || hasMacMenuBlur(qobject_cast<QWidget *>(option->styleObject));
+#endif
+            if (composited
                     && qobject_cast<QWidget *>(option->styleObject)
                     && !qobject_cast<QWidget *>(option->styleObject)->testAttribute(Qt::WA_StyleSheet)) {
                 if (DGuiApplicationHelper::toColorType(c) == DGuiApplicationHelper::LightType) {
@@ -4747,6 +4767,13 @@ void ChameleonStyle::polish(QWidget *w)
         auto view = qobject_cast<QTableView *>(w);
         view->setItemDelegate(new QStyledItemDelegate);
     }
+
+#ifdef Q_OS_MACOS
+    // The Deepin X11/Wayland platforms blur menu windows; on macOS a native
+    // NSVisualEffectView does it (see macblur.mm).
+    if (qobject_cast<QMenu *>(w) && w->isWindow())
+        enableMacMenuBlur(w, kMacMenuRadius);
+#endif
 
     if (DApplication::isDXcbPlatform() || (qApp->platformName() == "dwayland" || qApp->property("_d_isDwayland").toBool())) {
         bool is_menu = qobject_cast<QMenu *>(w);

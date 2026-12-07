@@ -5,6 +5,10 @@
 # Built as a static plugin and linked into the app (Q_IMPORT_PLUGIN), so it is
 # found without installing anything into a Qt plugin path.
 
+enable_language(OBJCXX)
+# macblur.mm relies on ARC for Cocoa object lifetimes
+set(CMAKE_OBJCXX_FLAGS "${CMAKE_OBJCXX_FLAGS} -fobjc-arc")
+
 find_package(${QT_NS} REQUIRED COMPONENTS Core Gui Widgets)
 find_package(${QT_NS} REQUIRED COMPONENTS CorePrivate GuiPrivate WidgetsPrivate)
 find_package(${DTK_NS} REQUIRED COMPONENTS Widget)
@@ -21,6 +25,9 @@ target_sources(chameleonstyle PRIVATE
     common.h
     dstyleanimation.cpp
     dstyleanimation.h
+    # macOS: native blur behind menus
+    macblur.h
+    macblur.mm
 )
 
 set_target_properties(chameleonstyle PROPERTIES AUTOMOC ON CXX_STANDARD 17)
@@ -30,4 +37,5 @@ target_link_libraries(chameleonstyle PRIVATE
     ${QT_NS}::CorePrivate
     ${QT_NS}::GuiPrivate
     ${QT_NS}::WidgetsPrivate
+    "-framework AppKit"
 )

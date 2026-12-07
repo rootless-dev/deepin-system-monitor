@@ -52,6 +52,9 @@ public:
      */
     ~ProcessPageWidget();
 
+    // the panel right of the monitor column (macOS: the column's glass ends there)
+    QWidget *rightPanel() const;
+
     /**
      * @brief Initialize ui components
      */

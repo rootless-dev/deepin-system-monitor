@@ -465,6 +465,11 @@ void ProcessPageWidget::paintEvent(QPaintEvent *)
     //    QTimer::singleShot(NORMAL_PERFORMANCE_CPU_LOADING_TIME, this, [ = ]() {m_loadingAndProcessTB->setCurrentWidget(m_procTable);});
 }
 
+QWidget *ProcessPageWidget::rightPanel() const
+{
+    return m_rightStackView;
+}
+
 // create application kill preview widget
 void ProcessPageWidget::createWindowKiller()
 {
