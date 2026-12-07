@@ -7,6 +7,7 @@
 #include <QScroller>
 #include <QScrollBar>
 #include <QMessageBox>
+#include <QUrl>
 #include <DApplication>
 const QMargins ScrollAreaMargins(0, 0, 0, 0);
 const QString LogoutDescription = "Log out the user may cause data loss, log out or not?";

@@ -27,6 +27,7 @@
 #include <QDesktopWidget>
 #endif
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
 #include <QJsonObject>
 #include <QActionGroup>
 

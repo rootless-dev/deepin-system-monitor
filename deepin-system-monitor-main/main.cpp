@@ -24,6 +24,7 @@
 #include <DLog>
 
 #include <QApplication>
+#include <QCommandLineParser>
 #include <QDateTime>
 #include <QAccessible>
 #include <QSocketNotifier>

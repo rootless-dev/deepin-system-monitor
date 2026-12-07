@@ -173,7 +173,7 @@ set(CPP_MODEL
     model/block_dev_stat_model.cpp
     model/block_dev_info_sort_filter_proxy_model.cpp
     model/model_manager.cpp
-    model/accounts_info_model.cpp
+    model/accounts_info_model.mm
     model/user.cpp
 )
 
@@ -511,6 +511,7 @@ set(LIBS
     "-framework AppKit"
     "-framework CoreWLAN"
     "-framework ServiceManagement"
+    "-framework OpenDirectory"
 )
 
 file(GLOB APP_TS_FILES LIST_DIRECTORIES false translations/*.ts)
