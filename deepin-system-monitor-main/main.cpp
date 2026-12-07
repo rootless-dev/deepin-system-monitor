@@ -71,7 +71,8 @@ void signalHandler(int signal)
  * which macOS never sets. Without them every setting falls back to empty, and an
  * empty log rule set enables every debug message, which floods the GUI thread.
  * The build stages the files in <build>/share/dsg, next to the executable's
- * directory; use them unless the variable is already set.
+ * directory, and the .app bundle carries them in Contents/Resources/share/dsg;
+ * use whichever exists unless the variable is already set.
  * Must not log: it runs before MLogger, see mlogger.cpp.
  */
 static void useStagedDConfigMeta()
@@ -85,9 +86,13 @@ static void useStagedDConfigMeta()
         return;
 
     const QDir exeDir = QFileInfo(QString::fromUtf8(path)).canonicalFilePath().section('/', 0, -2);
-    const QString dsg = QDir::cleanPath(exeDir.absoluteFilePath(QStringLiteral("../share/dsg")));
-    if (QFileInfo::exists(dsg + QStringLiteral("/configs")))
-        qputenv("DSG_DATA_DIRS", dsg.toUtf8());
+    for (const QString &relative : {QStringLiteral("../Resources/share/dsg"), QStringLiteral("../share/dsg")}) {
+        const QString dsg = QDir::cleanPath(exeDir.absoluteFilePath(relative));
+        if (QFileInfo::exists(dsg + QStringLiteral("/configs"))) {
+            qputenv("DSG_DATA_DIRS", dsg.toUtf8());
+            return;
+        }
+    }
 }
 
 int main(int argc, char *argv[])
