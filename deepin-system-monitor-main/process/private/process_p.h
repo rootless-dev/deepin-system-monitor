@@ -40,6 +40,7 @@ public:
         , valid {false}
         , state {'\0'}
         , apptype {2}
+        , gpu {0}
         , pid {0}
         , ppid {0}
         , pgid {0}
@@ -93,6 +94,7 @@ public:
         , valid(other.valid)
         , state(other.state)
         , apptype(other.apptype)
+        , gpu(other.gpu)
         , pid(other.pid)
         , ppid(other.ppid)
         , pgid(other.pgid)
@@ -155,6 +157,7 @@ private:
     char state; // process state
 
     int apptype;
+    qreal gpu; // share of the GPU over the last interval, percent (macOS)
     pid_t pid; // pid
     pid_t ppid; // parent process
     pid_t pgid; // process group id

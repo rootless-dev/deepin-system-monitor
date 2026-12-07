@@ -76,6 +76,7 @@ private:
     void scanProcess();
     void mergeSubProcNetIO(pid_t ppid, qreal &recvBps, qreal &sendBps);
     void mergeSubProcCpu(pid_t ppid, qreal &cpu);
+    void mergeSubProcGpu(pid_t ppid, qreal &gpu);
     void groupProcessesByAMInstance();
 
     class Iterator

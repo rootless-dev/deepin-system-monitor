@@ -91,6 +91,10 @@ public:
     qreal cpu() const;
     void setCpu(qreal cpu);
 
+    // share of the GPU over the last interval, percent (macOS)
+    qreal gpu() const;
+    void setGpu(qreal gpu);
+
     qulonglong memory() const;
     void setMemory(qulonglong memory);
     qulonglong vtrmemory() const;

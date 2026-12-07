@@ -66,6 +66,7 @@ set(HPP_GLOBAL
     compact_memory_monitor.h
     compact_network_monitor.h
     compact_disk_monitor.h
+    compact_gpu_monitor.h
     smooth_curve_generator.h
     settings.h
     detailwidgetmanager.h
@@ -83,6 +84,7 @@ set(CPP_GLOBAL
     compact_memory_monitor.cpp
     compact_network_monitor.cpp
     compact_disk_monitor.cpp
+    compact_gpu_monitor.cpp
     smooth_curve_generator.cpp
     settings.cpp
     detailwidgetmanager.cpp
@@ -208,6 +210,7 @@ set(HPP_GUI
     gui/mem_summary_view_widget.h
     gui/mem_stat_view_widget.h
     gui/block_dev_detail_view_widget.h
+    gui/gpu_detail_view_widget.h
     gui/block_dev_summary_view_widget.h
     gui/netif_detail_view_widget.h
     gui/netif_stat_view_widget.h
@@ -255,6 +258,7 @@ set(CPP_GUI
     gui/mem_summary_view_widget.cpp
     gui/mem_stat_view_widget.cpp
     gui/block_dev_detail_view_widget.cpp
+    gui/gpu_detail_view_widget.cpp
     gui/block_dev_summary_view_widget.cpp
     gui/netif_detail_view_widget.cpp
     gui/netif_summary_view_widget.cpp
@@ -350,6 +354,7 @@ set(HPP_SYSTEM
     system/wifi_info.h
     system/nettop_monitor.h
     system/disk_stats.h
+    system/gpu_info.h
     system/diskio_info.h
     system/net_info.h
 )
@@ -372,6 +377,7 @@ set(CPP_SYSTEM
     system/wifi_info.mm
     system/nettop_monitor.cpp
     system/disk_stats.cpp
+    system/gpu_info.cpp
     system/diskio_info.cpp
     system/net_info.cpp
 )

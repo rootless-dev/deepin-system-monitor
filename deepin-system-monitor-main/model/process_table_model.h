@@ -16,6 +16,8 @@
 constexpr const char *kProcessName = QT_TRANSLATE_NOOP("Process.Table.Header", "Name");
 // cpu column display
 constexpr const char *kProcessCPU = QT_TRANSLATE_NOOP("Process.Table.Header", "CPU");
+// gpu column display (macOS)
+constexpr const char *kProcessGPU = QT_TRANSLATE_NOOP("Process.Table.Header", "GPU");
 // user column display
 constexpr const char *kProcessUser = QT_TRANSLATE_NOOP("Process.Table.Header", "User");
 // memory column display
@@ -53,6 +55,7 @@ public:
     enum Column {
         kProcessNameColumn = 0, // name column index
         kProcessCPUColumn, // cpu column index
+        kProcessGPUColumn, // gpu column index (macOS); bump header_version when columns change
         kProcessUserColumn, // user column index
         kProcessMemoryColumn, // memory column index
         kProcessShareMemoryColumn, // share memory column index

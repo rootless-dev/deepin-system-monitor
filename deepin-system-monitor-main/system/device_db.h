@@ -16,6 +16,7 @@ class CPUSet;
 class SystemMonitor;
 class DiskIOInfo;
 class NetInfo;
+class GpuInfo;
 
 /**
  * @brief The DeviceDB class
@@ -34,10 +35,12 @@ public:
     BlockDeviceInfoDB *blockDeviceInfoDB();
     DiskIOInfo *diskIoInfo();
     NetInfo *netInfo();
+    GpuInfo *gpuInfo();
 
     void update();
 
 private:
+    GpuInfo *m_gpuInfo;
     CPUSet *m_cpuSet;
     MemInfo *m_memInfo;
     NetifInfoDB *m_netifInfoDB;

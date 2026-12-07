@@ -139,6 +139,17 @@ void ProcessSet::mergeSubProcCpu(pid_t ppid, qreal &cpu)
     cpu += proc.cpu();
 }
 
+void ProcessSet::mergeSubProcGpu(pid_t ppid, qreal &gpu)
+{
+    auto it = m_pidPtoCMapping.find(ppid);
+    while (it != m_pidPtoCMapping.end() && it.key() == ppid) {
+        mergeSubProcGpu(it.value(), gpu);
+        ++it;
+    }
+
+    gpu += m_set[ppid].gpu();
+}
+
 void ProcessSet::refresh()
 {
     qCDebug(app) << "Refreshing process set";
@@ -347,6 +358,10 @@ void ProcessSet::scanProcess()
             qreal ptotalCpu = 0.;
             mergeSubProcCpu(pid, ptotalCpu);
             m_set[pid].setCpu(ptotalCpu);
+            // an app's GPU work often runs in a child (e.g. a browser's GPU process)
+            qreal ptotalGpu = 0.;
+            mergeSubProcGpu(pid, ptotalGpu);
+            m_set[pid].setGpu(qMin(100.0, ptotalGpu));
             qCDebug(app) << "Traditional mode: merged CPU for PID" << pid << "total:" << ptotalCpu;
         } else {
             qCDebug(app) << "DKapture mode: skipping CPU merge for PID" << pid << "current CPU:" << m_set[pid].cpu();

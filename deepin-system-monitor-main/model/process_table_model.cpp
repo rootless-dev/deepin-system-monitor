@@ -195,6 +195,8 @@ QVariant ProcessTableModel::headerData(int section, Qt::Orientation orientation,
             // cpu column display text
             return QApplication::translate("Process.Table.Header", kProcessCPU);
         }
+        case kProcessGPUColumn:
+            return QApplication::translate("Process.Table.Header", kProcessGPU);
         case kProcessUserColumn:
             // user column display text
             return QApplication::translate("Process.Table.Header", kProcessUser);
@@ -290,6 +292,8 @@ QVariant ProcessTableModel::data(const QModelIndex &index, int role) const
         case kProcessCPUColumn:
             // formated cpu percent utilization
             return QString("%1%").arg(proc.cpu(), 0, 'f', 1);
+        case kProcessGPUColumn:
+            return QString("%1%").arg(proc.gpu(), 0, 'f', 1);
         case kProcessUserColumn:
             // process's user name
             return proc.userName();
@@ -352,6 +356,8 @@ QVariant ProcessTableModel::data(const QModelIndex &index, int role) const
             return proc.vtrmemory();
         case kProcessCPUColumn:
             return proc.cpu();
+        case kProcessGPUColumn:
+            return proc.gpu();
         case kProcessUploadColumn:
             return proc.sentBps();
         case kProcessDownloadColumn:

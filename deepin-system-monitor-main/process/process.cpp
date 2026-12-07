@@ -13,6 +13,7 @@
 #include "system/netif_info_db.h"
 #include "system/nettop_monitor.h"
 #include "process/ps_snapshot.h"
+#include "system/gpu_info.h"
 #include "wm/wm_window_list.h"
 
 #include <QMap>
@@ -269,6 +270,7 @@ void Process::readProcessInfo()
         d->networkIOSample->addSample(new IOSampleFrame(validrecentPtr->uptime, {0, 0}));
     }
     d->cpuUsageSample->addSample(new CPUUsageSampleFrame(qMax(0., timedelta) / cpuset->getUsageTotalDelta() * 100));
+    d->gpu = DeviceDB::instance()->gpuInfo()->processUsage(d->pid);
 
     struct DiskIO io = {d->read_bytes, d->write_bytes, d->cancelled_write_bytes};
     d->diskIOSample->addSample(new DISKIOSampleFrame(d->uptime, io));
@@ -547,6 +549,7 @@ void Process::calculateProcessMetrics()
         d->networkIOSample->addSample(new IOSampleFrame(validrecentPtr->uptime, {0, 0}));
     }
     d->cpuUsageSample->addSample(new CPUUsageSampleFrame(qMax(0., timedelta) / cpuset->getUsageTotalDelta() * 100));
+    d->gpu = DeviceDB::instance()->gpuInfo()->processUsage(d->pid);
 
     struct DiskIO io = {d->read_bytes, d->write_bytes, d->cancelled_write_bytes};
     d->diskIOSample->addSample(new DISKIOSampleFrame(d->uptime, io));
@@ -590,6 +593,16 @@ qreal Process::cpu() const
 void Process::setCpu(qreal cpu)
 {
     d->cpuUsageSample->addSample(new CPUUsageSampleFrame(cpu));
+}
+
+qreal Process::gpu() const
+{
+    return d->gpu;
+}
+
+void Process::setGpu(qreal gpu)
+{
+    d->gpu = gpu;
 }
 
 qulonglong Process::memory() const

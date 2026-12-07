@@ -12,6 +12,7 @@
 #include "netif_info_db.h"
 #include "diskio_info.h"
 #include "net_info.h"
+#include "gpu_info.h"
 #include "common/thread_manager.h"
 #include "system/system_monitor.h"
 #include "system/system_monitor_thread.h"
@@ -34,6 +35,7 @@ DeviceDB::DeviceDB()
     m_blkDevInfoDB = new BlockDeviceInfoDB();
     m_diskIoInfo = new DiskIOInfo();
     m_netInfo = new NetInfo();
+    m_gpuInfo = new GpuInfo();
     qCDebug(app) << "DeviceDB construction finished.";
 }
 
@@ -70,6 +72,8 @@ DeviceDB::~DeviceDB()
         delete m_netInfo;
         m_netInfo  = nullptr;
     }
+    delete m_gpuInfo;
+    m_gpuInfo = nullptr;
     // qCDebug(app) << "DeviceDB destruction finished.";
 }
 
@@ -82,7 +86,14 @@ void DeviceDB::update()
     m_blkDevInfoDB->update();
     m_diskIoInfo->update();
     m_netInfo->resdNetInfo();
+    // before ProcessDB::update(), which reads the per-process GPU share
+    m_gpuInfo->update();
     qCDebug(app) << "DeviceDB update finished.";
+}
+
+GpuInfo *DeviceDB::gpuInfo()
+{
+    return m_gpuInfo;
 }
 
 DeviceDB *DeviceDB::instance()
