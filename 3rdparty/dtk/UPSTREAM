@@ -1,0 +1,8 @@
+# Vendored DTK sources, patched for macOS.
+# Imported without .git, examples, docs, tests and distro packaging.
+# <name> <upstream repository> <upstream commit>
+dtkcommon https://github.com/linuxdeepin/dtkcommon 6b8f86086f3b0d801a889c08fffb90586a24d4c0
+dtkcore https://github.com/linuxdeepin/dtkcore 4d6a3e9b51cb608fadd1cdc7b3125e450eaf592c
+dtklog https://github.com/linuxdeepin/dtklog 8555cefaabbbfd4803d25a1d5f312d332937567a
+dtkgui https://github.com/linuxdeepin/dtkgui 71724f0e6976ad139e939661b9c7b3f6bb103ebb
+dtkwidget https://github.com/linuxdeepin/dtkwidget c13c9231e41599a4e959e32eabb44b539757d586

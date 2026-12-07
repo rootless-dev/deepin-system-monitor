@@ -12,7 +12,6 @@
 #include "common/perf.h"
 #include "dbus/dbus_object.h"
 #include "dbus/dbusalarmnotify.h"
-#include "system/dmi_info.h"
 #include "ddlog.h"
 
 #include <DApplication>
@@ -31,7 +30,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
-#include "logger.h"
+#include "mlogger.h"
 DWIDGET_USE_NAMESPACE
 DCORE_USE_NAMESPACE
 
@@ -126,9 +125,6 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    //获取 SMBIOS/DMI 表中的 CPU 频率信息（惰性加载，仅首次解析一次）
-    qCDebug(DDLog::app) << "Getting CPU info from DMI table";
-    DmiInfo::instance();
     PERF_PRINT_BEGIN("POINT-01", "");
 
     app.setAutoActivateWindows(true);

@@ -7,23 +7,12 @@
 #include "ddlog.h"
 #include "common/common.h"
 #include "system/sys_info.h"
+#include "system/disk_stats.h"
 
-#include <ctype.h>
-#include <errno.h>
-#include <sched.h>
-
-#include <QScopedArrayPointer>
-
-using namespace common::error;
-using namespace common::alloc;
 using namespace DDLog;
 
 namespace core {
 namespace system {
-
-#define MAX_NAME_LEN 128
-#define PROC_PATH_DISK      "/proc/diskstats"
-#define SYSFS_PATH_BLOCK    "/sys/block"
 
 DiskIOInfo::DiskIOInfo()
 {
@@ -45,72 +34,24 @@ qreal DiskIOInfo::diskIoWriteBps()
     return m_writeBps;
 }
 
+// macOS: whole physical disks from IOKit (see disk_stats.cpp) instead of /proc/diskstats.
 void DiskIOInfo::readDiskIOStats()
 {
-    qCDebug(app) << "Reading disk IO stats from" << PROC_PATH_DISK;
-    bool b = false;
-    FILE *fp;
-    const size_t bsiz = 2048;
-    QScopedArrayPointer<char> line(new char[bsiz] {});
-    unsigned int major, minor;
-    char dev_name[MAX_NAME_LEN + 1];
-
-    // ignore any partition stats here, ref: sysstat#common.c#is_device
-    auto is_block_dev = [ = ](char *dev_name) -> bool {
-        char syspath[PATH_MAX];
-        char *slash;
-
-        // replace any '/' characters in device names if any
-        while ((slash = strchr(dev_name, '/')))
-        {
-            *slash = '!';
-        }
-
-        snprintf(syspath, sizeof(syspath), "%s/%s", SYSFS_PATH_BLOCK, dev_name);
-        return (!access(syspath, F_OK));
-    };
-
-    if ((fp = fopen(PROC_PATH_DISK, "r")) == nullptr) {
-        qCWarning(app) << "Failed to open" << PROC_PATH_DISK << ":" << strerror(errno);
-        return;
-    }
-
     timevalList[kLastStat] = timevalList[kCurrentStat];
-    m_diskIoStatMap[kLastStat].clear();
     m_diskIoStatMap[kLastStat] = m_diskIoStatMap[kCurrentStat];
     m_diskIoStatMap[kCurrentStat].clear();
+    timevalList[kCurrentStat] = SysInfo::instance()->uptime();
 
-    while (fgets(line.data(), bsiz, fp)) {
-        int rc;
+    for (const DiskStat &disk : readDiskStats()) {
         auto stat = std::make_shared<disk_io_stat>();
-        //************************1**2**3****4********5********6*******7********************8********9**
-        rc = sscanf(line.data(), "%u %u %128s %llu %*u %llu %*u %llu %*u %llu %*u %*u %*u %*u %llu %*u %llu",
-                    &major,
-                    &minor,
-                    dev_name,
-                    &stat->read_ios,
-                    &stat->read_sectors,
-                    &stat->write_ios,
-                    &stat->write_sectors,
-                    &stat->discard_ios,
-                    &stat->discard_sectors);
-        // discard io stats might not be available
-        if (rc >= 7) {
-            if (is_block_dev(dev_name)) {
-                // per block dev stats
-                qCDebug(app) << "Parsed disk stats for device:" << dev_name;
-                timevalList[kCurrentStat] = SysInfo::instance()->uptime();
-                m_diskIoStatMap[kCurrentStat][dev_name] = stat;
-                b = true;
-            }
-        }
+        stat->read_ios = disk.readOps;
+        stat->read_sectors = disk.bytesRead / SECTOR_SIZE;
+        stat->write_ios = disk.writeOps;
+        stat->write_sectors = disk.bytesWritten / SECTOR_SIZE;
+        stat->discard_ios = 0;
+        stat->discard_sectors = 0;
+        m_diskIoStatMap[kCurrentStat][QString::fromLatin1(disk.name)] = stat;
     }
-    b = !ferror(fp) && b;
-    fclose(fp);
-    if (!b) {
-        qCWarning(app) << "Failed to read disk I/O statistics from" << PROC_PATH_DISK << ":" << strerror(errno);
-    }
-    qCDebug(app) << "Finished reading disk IO stats. Found" << m_diskIoStatMap[kCurrentStat].size() << "block devices.";
 }
 
 void DiskIOInfo::calDiskIoStates()

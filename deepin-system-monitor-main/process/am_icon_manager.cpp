@@ -18,7 +18,13 @@
 #include <cstring>
 #include <signal.h>
 
-#include "3rdparty/include/pidfd-utils.h"
+// macOS has no pidfd. Deepin's ApplicationManager never runs on macOS either, so
+// m_amAvailable stays false and these paths are not reached.
+static int pidfd_open(pid_t, unsigned int)
+{
+    errno = ENOSYS;
+    return -1;
+}
 
 using namespace DDLog;
 
@@ -36,7 +42,8 @@ AMIconManager::AMIconManager(QObject *parent)
 {
     qCInfo(app) << "AMIconManager created";
 
-    m_systemMajorVersion = DSysInfo::majorVersion().toInt();
+    // macOS: no Deepin ApplicationManager, so this stays below the AM threshold.
+    m_systemMajorVersion = 0;
     qCDebug(app) << "AMIconManager created, system version:" << m_systemMajorVersion;
 
     if (m_systemMajorVersion >= 25) {

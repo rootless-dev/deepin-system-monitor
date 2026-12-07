@@ -151,15 +151,9 @@ static inline const SystemState &systemInfo()
 {
     static SystemState *state = nullptr;
     if (!state) {
-        const auto version = DTK_CORE_NAMESPACE::DSysInfo::majorVersion();
-        qInfo() << "Running desktop environment version is:" << version << ", versionNumber:" << version.toLong();
-        if (!version.isEmpty() && version.toLong() <= 20) {
-            state = new V20SystemState();
-            state->updateVersion(true);
-        } else {
-            state = new V23SystemState();
-            state->updateVersion(false);
-        }
+        // macOS: there is no Deepin desktop version to detect, use the current layout.
+        state = new V23SystemState();
+        state->updateVersion(false);
     }
     return *state;
 }

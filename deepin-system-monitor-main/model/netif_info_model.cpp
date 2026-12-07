@@ -12,7 +12,6 @@
 #include "system/device_db.h"
 #include "system/netif_info_db.h"
 #include "system/netif.h"
-#include "system/nl_link.h"
 #include "system/sys_info.h"
 #include "common/thread_manager.h"
 #include "system/system_monitor.h"

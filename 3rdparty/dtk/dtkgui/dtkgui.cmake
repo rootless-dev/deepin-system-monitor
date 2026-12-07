@@ -1,0 +1,165 @@
+message(STATUS "Compiling with DTK major version: ${DTK_VERSION_MAJOR}, Qt major version: ${QT_VERSION_MAJOR}")
+
+set(LIB_NAME dtk${DTK_NAME_SUFFIX}gui)
+
+# Set install path
+if (CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+    set(CMAKE_INSTALL_PREFIX /usr)
+endif ()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_INCLUDE_CURRENT_DIR ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Set build option
+option(DTK_DISABLE_LIBXDG "Disable libxdg" OFF)
+option(DTK_DISABLE_LIBRSVG "Disable librsvg" OFF)
+# DImageHandler is deprecated, disable libraw and freeimage by default.
+option(DTK_DISABLE_EX_IMAGE_FORMAT "Disable libraw and freeimage" ON)
+
+set(CMAKE_CXX_STANDARD 17)
+
+if("${QT_VERSION_MAJOR}" STREQUAL "5")
+  set (BUILD_DOCS ON CACHE BOOL "Generate doxygen-based documentation")
+else()
+  # dtk6 not build doc
+  set (BUILD_DOCS OFF CACHE BOOL "Generate doxygen-based documentation")
+endif()
+
+set(INCLUDE_INSTALL_DIR "${CMAKE_INSTALL_INCLUDEDIR}/dtk${DTK_VERSION_MAJOR}/DGui")
+set(TOOL_INSTALL_DIR "${CMAKE_INSTALL_LIBEXECDIR}/dtk${DTK_VERSION_MAJOR}/DGui/bin")
+set(LIBRARY_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}")
+set(MKSPECS_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/qt${QT_VERSION_MAJOR}/mkspecs/modules" CACHE STRING "Install dir for qt pri module files")
+set(CONFIG_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/Dtk${DTK_NAME_SUFFIX}Gui")
+set(PKGCONFIG_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+
+# macOS: Apple clang has no -fopenmp (the omp pragmas then compile as no-ops),
+# and Apple's ld links PIE by default.
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fPIC -Wall -Wextra")
+if (CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(BUILD_TESTING ON)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O0 -g -fno-omit-frame-pointer")
+else ()
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Ofast")
+endif ()
+
+set(CONFIGNAME include/global/dtkgui_config.h)
+file(WRITE ${CONFIGNAME}
+  "// This is an auto-generated header, please don't modify it.\n"
+)
+file(GLOB CONFIGSOURCE include/DtkGui/*)
+
+foreach(FILENAME ${CONFIGSOURCE})
+  get_filename_component(thefile ${FILENAME} NAME)
+  file(APPEND ${CONFIGNAME} "#define DTKGUI_CLASS_${thefile}\n")
+endforeach()
+
+# Generate cmake config file
+configure_package_config_file(misc/DtkGuiConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/Dtk${DTK_NAME_SUFFIX}GuiConfig.cmake
+    INSTALL_DESTINATION "${CONFIG_INSTALL_DIR}"
+    PATH_VARS TOOL_INSTALL_DIR
+)
+# Generate cmake version file
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/Dtk${DTK_NAME_SUFFIX}GuiConfigVersion.cmake"
+    VERSION ${DTK_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+# Install cmake config file and version file to CONFIG_INSTALL_DIR
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/Dtk${DTK_NAME_SUFFIX}GuiConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/Dtk${DTK_NAME_SUFFIX}GuiConfigVersion.cmake
+    DESTINATION "${CONFIG_INSTALL_DIR}"
+)
+# Install pkgconfig file
+configure_file(misc/dtkgui.pc.in dtk${DTK_NAME_SUFFIX}gui.pc @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dtk${DTK_NAME_SUFFIX}gui.pc DESTINATION "${PKGCONFIG_INSTALL_DIR}")
+# Install pri module
+configure_file(misc/qt_lib_dtkgui.pri.in qt_lib_dtkgui.pri @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/qt_lib_dtkgui.pri DESTINATION "${MKSPECS_INSTALL_DIR}")
+
+set(GUISGNAME DtkGuis)
+
+file(WRITE ${GUISGNAME}
+  "// This is an auto-generated header, please don't modify it.\n"
+  "#ifndef DTK_GUI_MODULE_H\n"
+  "#define DTK_GUI_MODULE_H\n"
+)
+file(GLOB FILEGRAGTOWRITSOURCE include/filedrag/*)
+
+foreach(FILENAME ${FILEGRAGTOWRITSOURCE})
+  get_filename_component(thefile ${FILENAME} NAME)
+  file(APPEND ${GUISGNAME} "#include \"${thefile}\"\n")
+endforeach()
+file(GLOB KERNELTOWRITESOURCE include/kernel/*)
+foreach(FILENAME ${KERNELTOWRITESOURCE})
+  get_filename_component(thefile ${FILENAME} NAME)
+  file(APPEND ${GUISGNAME} "#include \"${thefile}\"\n")
+endforeach()
+file(GLOB UTILTOWRITESOURCE include/util/*)
+foreach(FILENAME ${UTILTOWRITESOURCE})
+  get_filename_component(thefile ${FILENAME} NAME)
+  file(APPEND ${GUISGNAME} "#include \"${thefile}\"\n")
+endforeach()
+file(APPEND ${GUISGNAME} "#endif")
+install(FILES DtkGuis DESTINATION "${INCLUDE_INSTALL_DIR}")
+
+# Find common dependencies
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Gui DBus Network)
+find_package(PkgConfig REQUIRED)
+find_package(Dtk${DTK_NAME_SUFFIX} REQUIRED Core Tools)
+find_package(DtkBuildHelper REQUIRED)
+if(NOT DTK_DISABLE_LIBRSVG)
+  pkg_check_modules(librsvg REQUIRED IMPORTED_TARGET librsvg-2.0)
+endif()
+
+if(NOT DTK_DISABLE_LIBXDG)
+  if (${QT_VERSION_MAJOR} STREQUAL "5")
+    find_package(Qt5XdgIconLoader REQUIRED)
+    if (NOT Qt5XdgIconLoader_FOUND)
+        message(WARNING " XdgIconLoader Not Found, DISABLE LIBXDG !")
+        set (DTK_DISABLE_LIBXDG ON)
+    endif()
+  else()
+    find_package(qt6xdgiconloader QUIET)
+    if (NOT qt6xdgiconloader_FOUND)
+        message(WARNING " Qt6XdgIconLoader Not Found, DISABLE LIBXDG !")
+        set (DTK_DISABLE_LIBXDG ON)
+    endif()
+  endif()
+endif()
+
+# Check optional image handler dependencies.
+find_package(FreeImage)
+pkg_check_modules(libraw IMPORTED_TARGET libraw)
+if(FreeImage_FOUND AND libraw_FOUND)
+  set(EX_IMAGE_FORMAT_LIBS_FOUND ON)
+endif()
+
+# Export all symbols on Windows to avoid dllimport issues
+if(WIN32 AND NOT MSVC)
+  set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} -Wl,--export-all-symbols")
+  add_definitions(-DLIBDTKGUI_LIBRARY)
+endif()
+
+set(OUTPUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
+add_subdirectory(src ${OUTPUT_DIR}/src)
+if(BUILD_TESTING)
+    enable_testing()
+    add_subdirectory(tests ${OUTPUT_DIR}/tests)
+endif()
+add_subdirectory(tools  ${OUTPUT_DIR}/tools)
+# The vendored copy ships without examples.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/examples)
+  add_subdirectory(examples ${OUTPUT_DIR}/examples)
+endif()
+
+if (BUILD_DOCS)
+  add_subdirectory(docs ${OUTPUT_DIR}/docs)
+endif ()

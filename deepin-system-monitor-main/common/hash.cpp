@@ -19,7 +19,7 @@
 #elif defined HAVE_SYS_CALL && defined HAVE_SYS_GETRANDOM
 #    include <sys/syscall.h>
 #endif
-#include <endian.h>
+#include <machine/endian.h>
 #include <cstring>
 
 namespace util {
@@ -459,17 +459,8 @@ void init_seed()
 
 #define MAX_RETRY 6
 #if defined HAVE_SYS_RANDOM_H
-    // qCDebug(app) << "Init seed with getrandom";
-    ssize_t nb {};
-    // get random number in non-blocking mode, failure process after 6 retries
-    do {
-        nb = getrandom(&global_seed, sizeof(uint32_t), GRND_NONBLOCK);
-        if (nb == sizeof(uint32_t)) {
-            // qCDebug(app) << "Getrandom success";
-            ok = true;
-            break;
-        }
-    } while (cnt++ < MAX_RETRY && (nb <= 0 || size_t(nb) < sizeof(uint32_t)));
+    // macOS has getentropy(), not getrandom(); it never blocks for this size.
+    ok = (getentropy(&global_seed, sizeof(uint32_t)) == 0);
 #elif defined HAVE_SYS_CALL && defined HAVE_SYS_GETRANDOM
     // qCDebug(app) << "Init seed with syscall getrandom";
     errno = 0;

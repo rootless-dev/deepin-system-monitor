@@ -1,4 +1,6 @@
 Makefile
+# local install prefix for the vendored DTK (macOS port)
+.deps/
 moc_*.o
 moc_*.cpp
 build/

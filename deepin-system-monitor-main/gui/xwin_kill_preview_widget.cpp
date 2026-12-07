@@ -189,8 +189,9 @@ void XWinKillPreviewWidget::mousePressEvent(QMouseEvent *event)
 #endif   // USE_DEEPIN_WAYLAND
 
     if (!WaylandCentered) {
-        qCDebug(app) << "Handling mouse press for X11";
-        double ratio = QGuiApplication::primaryScreen()->devicePixelRatio();   // 获得当前的缩放比例
+        qCDebug(app) << "Handling mouse press";
+        // macOS: CoreGraphics window bounds are in points, like Qt's global coordinates
+        const double ratio = 1.0;
         QRect screenRect;
         for (auto screen : QApplication::screens()) {
             // screen geometry
@@ -313,8 +314,8 @@ void XWinKillPreviewWidget::mouseMoveEvent(QMouseEvent *)
     }
 #endif   // USE_DEEPIN_WAYLAND
     if (!WaylandCentered) {
-        // qCDebug(app) << "Handling mouse move for X11";
-        double ratio = QGuiApplication::primaryScreen()->devicePixelRatio();   // 获得当前的缩放比例
+        // macOS: CoreGraphics window bounds are in points, like Qt's global coordinates
+        const double ratio = 1.0;
         auto pos = QCursor::pos();
         QRect screenRect;
         for (auto screen : QApplication::screens()) {
@@ -438,7 +439,7 @@ void XWinKillPreviewWidget::initUI()
                 pixmap = screen->grabWindow(m_windowStates.end()->windowId);
             }
 #endif   // USE_DEEPIN_WAYLAND
-            pixmap = pixmap.copy(geom.x(), geom.y(), static_cast<int>(geom.width() * devicePixelRatioF()), static_cast<int>(geom.height() * devicePixelRatioF()));
+            // macOS: grabWindow(0) already returns this screen only, no cropping needed.
             // create preview background widget for each screen
             auto *background = new XWinKillPreviewBackgroundWidget(pixmap, this);
             // update cursor on cursor updated signal

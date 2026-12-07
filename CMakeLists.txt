@@ -27,13 +27,19 @@ else()
   # -Wl, -O2 Enable linker optimizations
   # -Wl, --gc-sections Remove unused code resulting from -fdsta-sections and
   # -ffunction-sections
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2 -Wl,--gc-sections")
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -O2 -Wl,--gc-sections")
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -O2")
+  # macOS equivalent of --gc-sections
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-dead_strip")
 endif()
 
-#安全加固编译参数
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -pie -fstack-protector-all")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -pie -fstack-protector-all")
+# Hardening. Apple's ld has no -z relro/now/noexecstack: those are the defaults
+# on macOS, and every executable is PIE.
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstack-protector-all")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstack-protector-all")
+
+# The vendored DTK is installed here by scripts/build-dtk-macos.sh.
+list(PREPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/.deps/dtk")
 
 #判断龙芯架构
 if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "mips64")
@@ -71,18 +77,8 @@ set(DTK_NS Dtk${DTK_VERSION_MAJOR})
 
 #系统监视器主应用
 ADD_SUBDIRECTORY(deepin-system-monitor-main)
-#系统监视器插件
-ADD_SUBDIRECTORY(deepin-system-monitor-plugin)
-#系统监视器插件弹出应用
-ADD_SUBDIRECTORY(deepin-system-monitor-plugin-popup)
-#系统监视器安全等级保护守护应用
-ADD_SUBDIRECTORY(deepin-system-monitor-daemon)
-#系统监视器提示
-ADD_SUBDIRECTORY(deepin-system-monitor-server)
-#系统监视器后端提权处理服务
-ADD_SUBDIRECTORY(deepin-system-monitor-system-server)
-#dde-shell 系统监视器插件
-ADD_SUBDIRECTORY(deepin-system-monitor-dde-shell-plugin)
+# The dock plugins, the popup, the daemons and the privileged D-Bus services
+# are parts of the Deepin desktop and are not built by the macOS port.
 
 #单元测试
 if(DOTEST)

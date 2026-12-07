@@ -15,6 +15,7 @@
 #include <QDesktopServices>
 #include <QApplication>
 
+#include <libgen.h>
 #include <limits>
 
 using namespace DDLog;

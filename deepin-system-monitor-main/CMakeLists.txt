@@ -1,8 +1,6 @@
 cmake_minimum_required(VERSION 3.10 FATAL_ERROR)
 
-project(deepin-system-monitor)
-
-option(USE_DEEPIN_WAYLAND "option for wayland support" ON)
+project(deepin-system-monitor LANGUAGES C CXX OBJCXX)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -16,10 +14,9 @@ set(POLICY_FILE com.deepin.pkexec.${PROJECT_NAME}.policy)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wl,--as-needed -fPIE")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wno-error=incompatible-pointer-types -fPIC")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wl,--as-needed -fPIE -Wno-error=incompatible-pointer-types")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pie")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -fPIE -Wno-error=incompatible-pointer-types")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-dead_strip_dylibs")
 
 if (${CMAKE_SYSTEM_PROCESSOR} MATCHES "sw_64")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mieee")
@@ -37,45 +34,21 @@ check_symbol_exists(syscall "unistd.h" HAVE_SYS_CALL)
 check_symbol_exists(SYS_getrandom "sys/syscall.h" HAVE_SYS_GETRANDOM)
 include(FindPkgConfig)
 
-if (USE_DEEPIN_WAYLAND AND QT_VERSION LESS 6)
-    add_definitions("-DUSE_DEEPIN_WAYLAND")
-    find_package(DWayland QUIET)
-    find_package(KF5Wayland QUIET)
-    if (DWayland_FOUND)
-        message(STATUS "Build with Qt5 and DWayland found.")
-        add_definitions(-DDWAYLAND)
-    elseif(KF5Wayland_FOUND)
-        message(STATUS "Build with Qt5 and KF5Wayland found.")
-        add_definitions(-DKF5WAYLAND)
-    elseif(NOT DWayland_FOUND AND NOT KF5Wayland_FOUND)
-        message(WARNING "Neither DWayland nor KF5Wayland found, Wayland support will be disabled")
-    endif()
-endif()
-
 find_package(${QT_NS} COMPONENTS Core Widgets Gui DBus Concurrent LinguistTools REQUIRED)
 find_package(${DTK_NS} COMPONENTS Core Gui Widget REQUIRED)
 
+# libpcap ships with the macOS SDK.
 find_library(LIB_PCAP NAMES pcap REQUIRED)
-find_library(LIB_XCB NAMES xcb REQUIRED)
-find_library(LIB_XEXT NAMES Xext REQUIRED)
-find_library(LIB_ICCCM NAMES xcb-icccm REQUIRED)
+# Homebrew's icu4c is keg-only.
+if(NOT ICU_ROOT AND EXISTS /opt/homebrew/opt/icu4c)
+    set(ICU_ROOT /opt/homebrew/opt/icu4c)
+endif()
 find_package(ICU COMPONENTS i18n uc REQUIRED)
 
-#pkg_search_module(DFrameworkDBus REQUIRED dframeworkdbus)  # chinalife
-pkg_search_module(LIB_NL3 REQUIRED libnl-3.0)
-pkg_search_module(LIB_NL3_ROUTE REQUIRED libnl-route-3.0)
-pkg_search_module(LIB_UDEV REQUIRED libudev)
-
-include_directories(${LIB_NL3_INCLUDE_DIRS})
-include_directories(${LIB_NL3_ROUTE_INCLUDE_DIRS})
-include_directories(${LIB_UDEV_INCLUDE_DIRS})
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/include)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../)
-#include_directories(${DFrameworkDBus_INCLUDE_DIRS})  # chinalife
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g -Wl,-Map=deepin-system-monitor-main.map")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g -Wl,-Map=deepin-system-monitor-main.map")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -g")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -g")
 
 set(HPP_GLOBAL
     environments.h
@@ -93,7 +66,8 @@ set(HPP_GLOBAL
     smooth_curve_generator.h
     settings.h
     detailwidgetmanager.h
-    logger.h
+    # renamed from logger.h: it shadowed dtklog's Logger.h on the case-insensitive APFS
+    mlogger.h
     ddlog.h
 )
 set(CPP_GLOBAL
@@ -109,7 +83,7 @@ set(CPP_GLOBAL
     smooth_curve_generator.cpp
     settings.cpp
     detailwidgetmanager.cpp
-    logger.cpp
+    mlogger.cpp
 )
 
 set(HPP_COMMON
@@ -352,7 +326,6 @@ set(HPP_SYSTEM
     system/private/sys_info_p.h
     system/system_monitor.h
     system/system_monitor_thread.h
-    system/device_id_cache.h
     system/packet.h
     system/netif.h
     system/netif_info_db.h
@@ -367,21 +340,14 @@ set(HPP_SYSTEM
     system/block_device_info_db.h
     system/device_db.h
     system/sys_info.h
-    system/dmi_info.h
-    system/udev.h
-    system/udev_device.h
-    system/netlink.h
-    system/nl_addr.h
-    system/nl_hwaddr.h
-    system/nl_link.h
-    system/wireless.h
+    system/wifi_info.h
+    system/disk_stats.h
     system/diskio_info.h
     system/net_info.h
 )
 set(CPP_SYSTEM
     system/system_monitor.cpp
     system/system_monitor_thread.cpp
-    system/device_id_cache.cpp
     system/netif_monitor.cpp
     system/netif_monitor_thread.cpp
     system/netif_packet_capture.cpp
@@ -395,31 +361,19 @@ set(CPP_SYSTEM
     system/block_device.cpp
     system/block_device_info_db.cpp
     system/sys_info.cpp
-    system/dmi_info.cpp
-    system/udev.cpp
-    system/udev_device.cpp
-    system/netlink.cpp
-    system/nl_addr.cpp
-    system/nl_hwaddr.cpp
-    system/nl_link.cpp
-    system/wireless.cpp
+    system/wifi_info.mm
+    system/disk_stats.cpp
     system/diskio_info.cpp
     system/net_info.cpp
 )
 
 set(HPP_WM
-    wm/wm_atom.h
-    wm/wm_connection.h
     wm/wm_info.h
     wm/wm_window_list.h
-    wm/wm_window_tree.h
 )
 set(CPP_WM
-    wm/wm_atom.cpp
-    wm/wm_connection.cpp
-    wm/wm_info.cpp
-    wm/wm_window_list.cpp
-    wm/wm_window_tree.cpp
+    wm/wm_info.mm
+    wm/wm_window_list.mm
 )
 
 set(LSCPU
@@ -528,7 +482,6 @@ set(APP_HPP
     ${HPP_SERVICE}
     ${HPP_SYSTEM}
     ${HPP_WM}
-    ${LSCPU_INCLUDE}
 )
 set(APP_CPP
     ${CPP_GLOBAL}
@@ -540,7 +493,6 @@ set(APP_CPP
     ${CPP_SERVICE}
     ${CPP_SYSTEM}
     ${CPP_WM}
-    ${LSCPU}
 )
 set(LIBS
     ${QT_NS}::Core
@@ -554,22 +506,11 @@ set(LIBS
     ${LIB_PCAP}
     ICU::i18n
     ICU::uc
-    ${LIB_XCB}
-    ${LIB_XEXT}
-    ${LIB_ICCCM}
-    ${LIB_NL3_LIBRARIES}
-    ${LIB_NL3_ROUTE_LIBRARIES}
-    ${LIB_UDEV_LIBRARIES}
-#    ${DFrameworkDBus_LIBRARIES}   # chinalife
+    "-framework CoreFoundation"
+    "-framework IOKit"
+    "-framework AppKit"
+    "-framework CoreWLAN"
 )
-
-if (USE_DEEPIN_WAYLAND)
-    if (DWayland_FOUND)
-        list(APPEND LIBS DWaylandClient DWaylandServer)
-    elseif(KF5Wayland_FOUND)
-        list(APPEND LIBS KF5::WaylandClient KF5::WaylandServer)
-    endif()
-endif()
 
 file(GLOB APP_TS_FILES LIST_DIRECTORIES false translations/*.ts)
 if (QT_VERSION_MAJOR LESS 6)
@@ -578,20 +519,6 @@ else()
     qt6_add_translation(APP_QM_FILES ${APP_TS_FILES})
 endif()
 add_custom_target(QMFILES ALL DEPENDS ${APP_QM_FILES})
-
-find_program(POLICY_TS_CONV deepin-policy-ts-convert REQUIRED)
-add_custom_target(APP_POLICY_FILE
-    ALL
-    COMMAND ${POLICY_TS_CONV} ts2policy ${CMAKE_CURRENT_SOURCE_DIR}/translations/policy/${POLICY_FILE} ${CMAKE_CURRENT_SOURCE_DIR}/translations/policy/ ${POLICY_FILE}.tmp
-    COMMAND mv ${POLICY_FILE}.tmp ${POLICY_FILE}
-)
-
-find_program(DESKTOP_TS_CONV deepin-desktop-ts-convert REQUIRED)
-add_custom_target(APP_DESKTOP_FILE
-    ALL
-    COMMAND ${DESKTOP_TS_CONV} ts2desktop ${CMAKE_CURRENT_SOURCE_DIR}/translations/desktop/${DESKTOP_FILE} ${CMAKE_CURRENT_SOURCE_DIR}/translations/desktop/ ${DESKTOP_FILE}.tmp
-    COMMAND mv ${DESKTOP_FILE}.tmp ${DESKTOP_FILE}
-)
 
 add_executable(${PROJECT_NAME}
     ${APP_HPP}
@@ -603,8 +530,6 @@ target_link_libraries(${PROJECT_NAME} ${LIBS})
 
 install(TARGETS ${PROJECT_NAME} DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES ${APP_QM_FILES} DESTINATION ${CMAKE_INSTALL_DATADIR}/${PROJECT_NAME}/translations)
-install(FILES translations/policy/${POLICY_FILE} DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions)
-install(FILES translations/desktop/${DESKTOP_FILE} DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 
 install(DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/assets/deepin-system-monitor DESTINATION ${CMAKE_INSTALL_DATADIR}/deepin-manual/manual-assets/application/)
 
