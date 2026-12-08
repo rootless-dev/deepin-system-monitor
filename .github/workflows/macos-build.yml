@@ -21,9 +21,9 @@ concurrency:
 
 jobs:
   app:
-    # macos-15 arm64 runners were repeatedly not acquired (capacity); macos-14
-    # is Apple Silicon too
-    runs-on: macos-14
+    # Apple Silicon. macos-15 runners were repeatedly not acquired (capacity)
+    # and macos-14 is retired; the latest image follows GitHub's default.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
