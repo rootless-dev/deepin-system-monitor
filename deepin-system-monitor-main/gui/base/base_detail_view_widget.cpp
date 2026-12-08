@@ -7,6 +7,7 @@
 #include "../detail_view_stacked_widget.h"
 #include "base_commandlink_button.h"
 #include "gui/ui_common.h"
+#include "settings.h"
 #include "ddlog.h"
 
 #include <QPainter>
@@ -40,6 +41,7 @@ BaseDetailViewWidget::BaseDetailViewWidget(QWidget *parent) : QWidget(parent)
     m_switchButton->setEnabledCircle(true);
     m_switchIconDark = new QIcon(iconPathFromQrc("dark/change_dark.svg"));
     m_switchIconLight = new QIcon(iconPathFromQrc("light/change_light.svg"));
+    m_isMultiCoreMode = Settings::instance()->getOption(kSettingKeyCpuMultiCoreMode, false).toBool();
     if (m_isMultiCoreMode) {
         m_switchButton->setToolTip(tr("Overall utilization"));
         qCDebug(app) << "Setting initial tooltip to 'Overall utilization'";
@@ -50,6 +52,7 @@ BaseDetailViewWidget::BaseDetailViewWidget(QWidget *parent) : QWidget(parent)
 
     connect(m_switchButton, &DIconButton::clicked, [ = ]() {
         m_isMultiCoreMode = !m_isMultiCoreMode;
+        Settings::instance()->setOption(kSettingKeyCpuMultiCoreMode, m_isMultiCoreMode);
         qCDebug(app) << "Switching core mode to:" << (m_isMultiCoreMode ? "Multi-core" : "Single-core");
         emit sigClickSwitchMutliCoreButton(m_isMultiCoreMode);
         if (m_isMultiCoreMode) {

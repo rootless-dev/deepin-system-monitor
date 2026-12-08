@@ -9,14 +9,13 @@
 #include "private/block_device_p.h"
 
 #include <QSharedDataPointer>
-#define MAX_NAME_LEN 128
-#define PROC_PATH_DISK      "/proc/diskstats"
-#define SYSFS_PATH_BLOCK    "/sys/block"
-#define SYSFS_PATH_MODEL    "/sys/block/%1/device/model"
-#define SYSFS_PATH_SIZE     "/sys/block/%1/size"
+
+#include <sys/time.h>
 
 namespace core {
 namespace system {
+
+struct DiskStat;
 
 class BlockDevice
 {
@@ -53,15 +52,11 @@ public:
 
     void setDeviceName(const QByteArray &deviceName);
 
-public:
-    void readDeviceInfo();
-    void readDeviceModel();
-    quint64 readDeviceSize(const QString &deviceName);
-    void calcDiskIoStates(const QStringList &diskInfo);
+    // Takes a new sample of the cumulative counters and recomputes the rates.
+    void update(const DiskStat &stat);
 
 private:
     QSharedDataPointer<BlockDevicePrivate> d;
-    qint64 m_time_sec{0};
     timeval timevalList[2] = {timeval{0, 0}, timeval{0, 0}};
 };
 

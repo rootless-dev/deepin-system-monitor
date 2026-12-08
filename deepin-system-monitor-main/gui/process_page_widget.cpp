@@ -82,6 +82,11 @@ ProcessPageWidget::ProcessPageWidget(DWidget *parent)
 ProcessPageWidget::~ProcessPageWidget()
 {
     qCDebug(app) << "ProcessPageWidget destroyed";
+    // The child stack emits currentChanged while QWidget's destructor removes its
+    // pages, after this destructor has run: the slot would be called on a
+    // half-destroyed object (Qt asserts on it in debug builds).
+    if (m_rightStackView)
+        disconnect(m_rightStackView, nullptr, this, nullptr);
 }
 
 // initialize ui components
@@ -458,6 +463,11 @@ void ProcessPageWidget::paintEvent(QPaintEvent *)
 
     //    // 显示0.1s
     //    QTimer::singleShot(NORMAL_PERFORMANCE_CPU_LOADING_TIME, this, [ = ]() {m_loadingAndProcessTB->setCurrentWidget(m_procTable);});
+}
+
+QWidget *ProcessPageWidget::rightPanel() const
+{
+    return m_rightStackView;
 }
 
 // create application kill preview widget

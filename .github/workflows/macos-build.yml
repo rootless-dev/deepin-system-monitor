@@ -1,0 +1,68 @@
+name: Build macOS app
+
+# Builds the vendored DTK and deepin-system-monitor on Apple Silicon, packages
+# them into a self-contained, ad hoc signed .app and uploads it zipped.
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    # Apple Silicon. macos-15 runners were repeatedly not acquired (capacity)
+    # and macos-14 is retired; the latest image follows GitHub's default.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Homebrew dependencies
+        run: brew install qt cmake ninja pkgconf spdlog uchardet icu4c dbus
+
+      # DTK uses Qt private headers, so a cached build is only reusable with the
+      # exact same Qt (and the other libraries it links)
+      - name: Record dependency versions
+        id: deps
+        run: |
+          versions="$(brew list --versions qt icu4c spdlog uchardet dbus | tr '\n' ' ')"
+          echo "$versions"
+          echo "key=$(echo "$versions" | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore DTK build
+        id: dtk-cache
+        uses: actions/cache@v4
+        with:
+          path: .deps/dtk
+          key: dtk-${{ runner.os }}-${{ runner.arch }}-${{ steps.deps.outputs.key }}-${{ hashFiles('3rdparty/dtk/**', 'scripts/build-dtk-macos.sh') }}
+
+      - name: Build DTK
+        if: steps.dtk-cache.outputs.cache-hit != 'true'
+        run: scripts/build-dtk-macos.sh Release
+
+      - name: Configure
+        run: cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/rel
+
+      - name: Package the .app
+        run: scripts/package-macos-app.sh build/rel build/package
+
+      - name: Upload the .app
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepin-system-monitor-macos-arm64
+          path: build/package/*.zip
+          if-no-files-found: error
+          retention-days: 30

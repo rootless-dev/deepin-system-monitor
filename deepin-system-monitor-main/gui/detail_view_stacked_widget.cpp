@@ -8,6 +8,7 @@
 #include "mem_detail_view_widget.h"
 #include "netif_detail_view_widget.h"
 #include "block_dev_detail_view_widget.h"
+#include "gpu_detail_view_widget.h"
 #include "ddlog.h"
 
 #include <DMenu>
@@ -52,6 +53,16 @@ DetailViewStackedWidget::~DetailViewStackedWidget()
         delete m_blockDevDetailWidget;
         m_blockDevDetailWidget = nullptr;
     }
+    DELETE_PAGE(m_gpuDetailWidget);
+}
+
+void DetailViewStackedWidget::showGpuPage()
+{
+    if (m_gpuDetailWidget == nullptr) {
+        m_gpuDetailWidget = new GpuDetailViewWidget(this);
+        this->insertWidget(5, m_gpuDetailWidget);
+    }
+    this->setCurrent(m_gpuDetailWidget);
 }
 
 void DetailViewStackedWidget::addProcessWidget(QWidget *processWidget)
@@ -127,6 +138,11 @@ void DetailViewStackedWidget::onDbusSendMsgChangeDetailInfoWidget(QString msgCod
         }
         return;
     }
+
+    if (msgCode.compare(QString("MSG_GPU"), Qt::CaseInsensitive) == 0) {
+        showGpuPage();
+        return;
+    }
 }
 
 void DetailViewStackedWidget::onDetailInfoClicked()
@@ -156,6 +172,8 @@ void DetailViewStackedWidget::onDetailInfoClicked()
             this->insertWidget(4, m_blockDevDetailWidget);
         }
         this->setCurrent(m_blockDevDetailWidget);
+    } else if (m_lastDteailWidgetName == "GpuDetailViewWidget") {
+        showGpuPage();
     } else {
         qCDebug(app) << "Switching to CPU page by default";
         if (m_cpudetailWidget == nullptr) {
@@ -189,17 +207,21 @@ void DetailViewStackedWidget::onShowPerformMenu(QPoint pos)
         netifAct->setObjectName("NetifAct");
         blockDevAct = m_menu->addAction(DApplication::translate("Process.Graph.View", "Disks"));
         blockDevAct->setObjectName("BlockDevAct");
+        gpuAct = m_menu->addAction(DApplication::translate("Process.Graph.Title", "GPU"));
+        gpuAct->setObjectName("GpuAct");
 
         QActionGroup *actionGroup = new QActionGroup(m_menu);
         actionGroup->addAction(cpuAct);
         actionGroup->addAction(memAct);
         actionGroup->addAction(netifAct);
         actionGroup->addAction(blockDevAct);
+        actionGroup->addAction(gpuAct);
 
         cpuAct->setCheckable(true);
         memAct->setCheckable(true);
         netifAct->setCheckable(true);
         blockDevAct->setCheckable(true);
+        gpuAct->setCheckable(true);
     }
 
 
@@ -216,6 +238,8 @@ void DetailViewStackedWidget::onShowPerformMenu(QPoint pos)
     } else if (this->currentWidget() == m_blockDevDetailWidget) {
         qCDebug(app) << "Current widget is Disk, checking Disk action";
         blockDevAct->setChecked(true);
+    } else if (this->currentWidget() == m_gpuDetailWidget) {
+        gpuAct->setChecked(true);
     }
 
     QAction *resAct = m_menu->exec(pos);
@@ -251,6 +275,8 @@ void DetailViewStackedWidget::onShowPerformMenu(QPoint pos)
             this->insertWidget(4, m_blockDevDetailWidget);
         }
         this->setCurrent(m_blockDevDetailWidget);
+    } else if (resAct == gpuAct) {
+        showGpuPage();
     }
 }
 
@@ -261,4 +287,5 @@ void DetailViewStackedWidget::deleteDetailPage()
     DELETE_PAGE(m_memDetailWidget);
     DELETE_PAGE(m_netifDetailWidget);
     DELETE_PAGE(m_blockDevDetailWidget);
+    DELETE_PAGE(m_gpuDetailWidget);
 }

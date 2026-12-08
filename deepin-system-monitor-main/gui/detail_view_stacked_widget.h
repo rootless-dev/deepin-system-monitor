@@ -37,7 +37,12 @@ public slots:
     void onDbusSendMsgChangeDetailInfoWidget(QString msgCode);
 
 private:
+    // creates the GPU detail page on first use and shows it (macOS)
+    void showGpuPage();
+
     QString m_lastDteailWidgetName;
+    QWidget *m_gpuDetailWidget = nullptr;
+    QAction *gpuAct = nullptr;
 
     QWidget *m_processWidget = nullptr;
     QWidget *m_cpudetailWidget = nullptr;

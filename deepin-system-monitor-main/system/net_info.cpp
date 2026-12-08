@@ -4,19 +4,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "net_info.h"
+#include "netif.h"
+#include "nettop_monitor.h"
 #include "common/common.h"
 #include "system/sys_info.h"
 #include "ddlog.h"
 
-#include <QScopedArrayPointer>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <string.h>
 
 using namespace common::error;
 using namespace DDLog;
 
 namespace core {
 namespace system {
-
-#define PROC_PATH_NET       "/proc/net/dev"
 
 NetInfo::NetInfo()
 {
@@ -61,63 +63,35 @@ void NetInfo::resdNetInfo()
     memset(statSum.data(), 0, sizeof(struct net_stat));
     strncpy(statSum->iface, "(sum)", 6);
 
-    FILE *fp;
-    const size_t bsiz = 256;
-    QScopedArrayPointer<char> line(new char[bsiz] {});
-    int rc;
-
-    if ((fp = fopen(PROC_PATH_NET, "r")) == nullptr) {
-        qCWarning(app) << "Failed to open" << PROC_PATH_NET << ":" << strerror(errno);
+    // macOS: sum the per-interface counters of getifaddrs() instead of /proc/net/dev.
+    // Loopback is left out, as Activity Monitor does.
+    struct ifaddrs *list = nullptr;
+    if (getifaddrs(&list) != 0) {
+        qCWarning(app) << "getifaddrs failed:" << strerror(errno);
         return;
     }
-    qCDebug(app) << "Parsing" << PROC_PATH_NET;
-
-    while (fgets(line.data(), bsiz, fp)) {
-        char *pos, *start;
-        start = line.data();
-        pos = strchr(line.data(), ':');
-        if (!pos)
+    for (struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK || !ifa->ifa_data)
             continue;
-
-        *pos++ = '\0';
-
-        auto stat = QSharedPointer<struct net_stat>(new net_stat {});
-        rc = sscanf(start, "%16s", stat->iface);
-        if (rc != 1)
+        if (ifa->ifa_flags & IFF_LOOPBACK)
             continue;
-        // qCDebug(app) << "Parsing stats for interface:" << stat->iface;
-
-        unsigned long long rx_packets; // received packets
-        unsigned long long tx_packets; // transmitted packets
-        unsigned long long rx_compressed; // number of compressed packets received
-        unsigned long long tx_compressed; // number of compressed packets transmitted
-        unsigned long long multicast; // number of multicast frames transmitted or received
-
-        //******************1****2********************3****4****5****6************************7**
-        rc = sscanf(pos, "%llu %llu %*u %*u %*u %*u %llu %llu %llu %llu %*u %*u %*u %*u %*u %llu",
-                    &stat->rx_bytes,
-                    &rx_packets,
-                    &rx_compressed,
-                    &multicast,
-                    &stat->tx_bytes,
-                    &tx_packets,
-                    &tx_compressed);
-        if (rc != 7) {
-            qCWarning(app) << "Failed to parse stats for interface:" << stat->iface;
+        quint64 rx = 0, tx = 0;
+        if (!readInterfaceCounters(if_nametoindex(ifa->ifa_name), rx, tx))
             continue;
-        }
-
-        statSum->rx_bytes += stat->rx_bytes;
-        statSum->tx_bytes += stat->tx_bytes;
-
+        statSum->rx_bytes += rx;
+        statSum->tx_bytes += tx;
         b = true;
     }
-    b = !ferror(fp) && b;
-    fclose(fp);
+    freeifaddrs(list);
+
+    // Without root, macOS reports 0 received bytes on every interface. Fall back to
+    // the per-process sum from nettop: the traffic of every process seen since it
+    // started, so "total received" covers less than the interface would since boot.
+    if (statSum->rx_bytes == 0)
+        statSum->rx_bytes = NettopMonitor::instance()->totalReceivedBytes();
     if (!b) {
-        qCWarning(app) << "Failed to read network statistics from" << PROC_PATH_NET << ":" << strerror(errno);
+        qCWarning(app) << "No network interface statistics found";
     }
-    qCDebug(app) << "Finished parsing" << PROC_PATH_NET;
 
     m_netStat[kLastStat] = m_netStat[kCurrentStat];
     m_netStat[kCurrentStat] = statSum;

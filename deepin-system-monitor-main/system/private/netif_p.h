@@ -16,8 +16,6 @@
 // sys
 #include <netinet/in.h>
 #include <net/if.h>
-#include <linux/if_arp.h>
-#include <linux/wireless.h>
 #include <sys/types.h>
 
 #define ESSID_MAX_SIZE 31
@@ -29,18 +27,16 @@ struct inet_addr_t;
 using INetAddr = std::shared_ptr<struct inet_addr_t>;
 using INet4Addr = std::shared_ptr<struct inet_addr4_t>;
 using INet6Addr = std::shared_ptr<struct inet_addr6_t>;
+
+// Same member names as Linux's struct iw_quality, filled from CoreWLAN.
+struct iw_quality_t {
+    uint8_t qual {0};   // link quality, percent
+    int level {0};      // signal strength, percent (the UI maps it to dBm)
+    int noise {0};      // noise, dBm
+};
 struct iw_info_t {
     QByteArray essid;
-    struct iw_freq freq {
-        0, 0, 0, 0
-    };
-    struct iw_quality qual {
-        0, 0, 0, 0
-    };
-    // bitrate
-    // mode
-    // ap/cell
-    // txpower
+    iw_quality_t qual {};
 };
 
 class NetifInfo;

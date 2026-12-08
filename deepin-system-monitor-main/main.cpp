@@ -12,7 +12,6 @@
 #include "common/perf.h"
 #include "dbus/dbus_object.h"
 #include "dbus/dbusalarmnotify.h"
-#include "system/dmi_info.h"
 #include "ddlog.h"
 
 #include <DApplication>
@@ -25,17 +24,27 @@
 #include <DLog>
 
 #include <QApplication>
+#include <QCommandLineParser>
 #include <QDateTime>
 #include <QAccessible>
 #include <QSocketNotifier>
+#include <QtPlugin>
+#include <QDir>
+#include <QFileInfo>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <unistd.h>
-#include "logger.h"
+#include <mach-o/dyld.h>
+#include "mlogger.h"
 DWIDGET_USE_NAMESPACE
 DCORE_USE_NAMESPACE
 
 using namespace common::init;
+
+// Deepin's chameleon QStyle, linked statically (3rdparty/dtk/chameleon).
+// DApplication selects it with setStyle("chameleon").
+Q_IMPORT_PLUGIN(ChameleonStylePlugin)
 
 static Application *g_app = nullptr;
 
@@ -57,8 +66,38 @@ void signalHandler(int signal)
     Q_UNUSED(ret)
 }
 
+/**
+ * DConfig reads its meta files (defaults such as the log rules) from DSG_DATA_DIRS,
+ * which macOS never sets. Without them every setting falls back to empty, and an
+ * empty log rule set enables every debug message, which floods the GUI thread.
+ * The build stages the files in <build>/share/dsg, next to the executable's
+ * directory, and the .app bundle carries them in Contents/Resources/share/dsg;
+ * use whichever exists unless the variable is already set.
+ * Must not log: it runs before MLogger, see mlogger.cpp.
+ */
+static void useStagedDConfigMeta()
+{
+    if (!qEnvironmentVariableIsEmpty("DSG_DATA_DIRS"))
+        return;
+
+    char path[PATH_MAX] {};
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) != 0)
+        return;
+
+    const QDir exeDir = QFileInfo(QString::fromUtf8(path)).canonicalFilePath().section('/', 0, -2);
+    for (const QString &relative : {QStringLiteral("../Resources/share/dsg"), QStringLiteral("../share/dsg")}) {
+        const QString dsg = QDir::cleanPath(exeDir.absoluteFilePath(relative));
+        if (QFileInfo::exists(dsg + QStringLiteral("/configs"))) {
+            qputenv("DSG_DATA_DIRS", dsg.toUtf8());
+            return;
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
+    useStagedDConfigMeta();
     MLogger();   // 日志处理要放在app之前，否则QApplication
             // 内部可能进行了日志打印，导致环境变量设置不生效
 // 为了兼容性
@@ -126,9 +165,6 @@ int main(int argc, char *argv[])
         return 0;
     }
 
-    //获取 SMBIOS/DMI 表中的 CPU 频率信息（惰性加载，仅首次解析一次）
-    qCDebug(DDLog::app) << "Getting CPU info from DMI table";
-    DmiInfo::instance();
     PERF_PRINT_BEGIN("POINT-01", "");
 
     app.setAutoActivateWindows(true);

@@ -161,13 +161,10 @@ void ProcessDB::onProcessPrioritysetChanged(pid_t pid, int priority)
         return errorContext;
     };
 
-    errno = 0;
-    int rc = sched_getparam(pid, &param);
-    if (rc == -1) {
-        qCWarning(app) << "Failed to get process scheduling parameters. PID:" << pid << "Error:" << strerror(errno);
-        emit processControlResultReady(errfmt(errno, ec));
-        return;
-    }
+    // macOS has no sched_getparam() for other processes; every user process is
+    // time-shared, so treat it as dynamic priority.
+    int rc = 0;
+    param.sched_priority = 0;
 
     // we dont support adjust realtime sched process's priority
     if (param.sched_priority == 0) {
@@ -263,7 +260,7 @@ void ProcessDB::sendSignalToProcess(pid_t pid, int signal)
         return;
     }
 
-    ErrorContext ec = {};
+    ErrorContext ec;
     auto errfmt = [ = ](decltype(errno) err, const QString & title, int p, int sig,
     ErrorContext & ectx) -> ErrorContext & {
         ectx.setCode(ErrorContext::kErrorTypeSystem);
@@ -319,7 +316,7 @@ void ProcessDB::sendSignalToProcess(pid_t pid, int signal)
         [this, errfmt, emitSignal, pid, signal, fmsg](int code) {
             if (code != 0) {
                 qCWarning(app) << "Failed to send signal using pkexec. PID:" << pid << "Signal:" << signal << "Error:" << strerror(code);
-                ErrorContext ec1 = {};
+                ErrorContext ec1;
                 ec1 = errfmt(code, fmsg(signal), pid, signal, ec1);
                 Q_EMIT processControlResultReady(ec1);
             } else {
@@ -333,7 +330,7 @@ void ProcessDB::sendSignalToProcess(pid_t pid, int signal)
     auto pkill = [this, pctl, errfmt, emitSignal, fmsg](pid_t pid, int signal) {
         int rc = 0;
         errno = 0;
-        ErrorContext ec1 = {};
+        ErrorContext ec1;
         qCDebug(app) << "Calling kill for pid" << pid << "with signal" << signal;
         rc = kill(pid, signal);
         if (rc == -1 && errno != 0) {
@@ -354,7 +351,7 @@ void ProcessDB::sendSignalToProcess(pid_t pid, int signal)
     };
 
     if (signal == SIGTERM || signal == SIGKILL) {
-        ec = {};
+        ec = ErrorContext();
         errno = 0;
         int rc = 0;
         // send SIGCONT first, otherwise signal will hang

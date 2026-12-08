@@ -34,6 +34,12 @@ bool DBusObject::registerOrNotify()
 {
     qCDebug(app) << "Attempting to register DBus service:" << DBUS_SERVER;
     QDBusConnection dbus = QDBusConnection::sessionBus();
+    // macOS normally has no D-Bus session bus. Single instance is still enforced by
+    // DGuiApplicationHelper::setSingleInstance() (a local socket), so carry on.
+    if (!dbus.isConnected()) {
+        qCInfo(app) << "No D-Bus session bus, skipping D-Bus registration";
+        return true;
+    }
     if (!dbus.registerService(DBUS_SERVER)) {
         qCDebug(app) << "Service already registered, attempting to notify existing instance";
         QDBusInterface notification(DBUS_SERVER, DBUS_SERVER_PATH, DBUS_SERVER, QDBusConnection::sessionBus());

@@ -7,7 +7,6 @@
 #define NETIF_INFO_DB_H
 
 #include "netif.h"
-#include "netlink.h"
 
 #include <QMultiMap>
 #include <QMap>
@@ -36,12 +35,10 @@ public:
     void update();
 
 protected:
-    void update_addr();
-    void update_netif_info();
+    void update_addr(const struct ifaddrs *list);
+    void update_netif_info(const struct ifaddrs *list);
 
 private:
-    std::unique_ptr<Netlink> m_netlink;
-
     QMultiMap<int, INet4Addr> m_addrIpv4DB;
     QMultiMap<int, INet6Addr> m_addrIpv6DB;
 

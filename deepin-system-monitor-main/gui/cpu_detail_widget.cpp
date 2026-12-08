@@ -38,10 +38,93 @@
 #include <QScrollArea>
 #include <QPaintEvent>
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+
+#include <algorithm>
+#include <cmath>
+
 DWIDGET_USE_NAMESPACE
 
 using namespace common;
 using namespace DDLog;
+
+namespace {
+
+// widest per-core grid row; groups with more cores wrap
+const int kMaxCoreColumns = 6;
+
+struct CoreGroup {
+    QString title;
+    QString prefix;     // tile label prefix ("P", "E"); empty means "CPU<n>"
+    QColor color;
+    QList<int> cores;   // logical CPU numbers
+};
+
+// Logical CPU numbers per cluster type ('P' performance, 'E' efficiency), from
+// the cluster-type of each cpu node in the device tree
+QMap<char, QList<int>> coreClusters()
+{
+    QMap<char, QList<int>> clusters;
+    io_registry_entry_t cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus");
+    if (cpus == MACH_PORT_NULL)
+        return clusters;
+
+    io_iterator_t iter = MACH_PORT_NULL;
+    if (IORegistryEntryGetChildIterator(cpus, kIODeviceTreePlane, &iter) == KERN_SUCCESS) {
+        io_object_t cpu;
+        while ((cpu = IOIteratorNext(iter))) {
+            CFTypeRef type = IORegistryEntryCreateCFProperty(cpu, CFSTR("cluster-type"), kCFAllocatorDefault, 0);
+            CFTypeRef id = IORegistryEntryCreateCFProperty(cpu, CFSTR("logical-cpu-id"), kCFAllocatorDefault, 0);
+            if (type && id && CFGetTypeID(type) == CFDataGetTypeID() && CFGetTypeID(id) == CFNumberGetTypeID()
+                    && CFDataGetLength(static_cast<CFDataRef>(type)) > 0) {
+                int n = -1;
+                CFNumberGetValue(static_cast<CFNumberRef>(id), kCFNumberIntType, &n);
+                clusters[char(CFDataGetBytePtr(static_cast<CFDataRef>(type))[0])].append(n);
+            }
+            if (type)
+                CFRelease(type);
+            if (id)
+                CFRelease(id);
+            IOObjectRelease(cpu);
+        }
+        IOObjectRelease(iter);
+    }
+    IOObjectRelease(cpus);
+
+    for (QList<int> &cores : clusters)
+        std::sort(cores.begin(), cores.end());
+    return clusters;
+}
+
+// Performance cores first, then efficiency cores. Falls back to a single group
+// when the device tree does not describe every online CPU.
+QList<CoreGroup> coreGroups(int cpuCount)
+{
+    const QMap<char, QList<int>> clusters = coreClusters();
+    int described = 0;
+    for (const QList<int> &cores : clusters)
+        described += cores.size();
+
+    QList<CoreGroup> groups;
+    if (described == cpuCount && clusters.size() == clusters.count('P') + clusters.count('E')) {
+        if (clusters.contains('P'))
+            groups << CoreGroup {QCoreApplication::translate("CPUDetailGrapTable", "Performance cores (%1)").arg(clusters['P'].size()),
+                                 "P", QColor("#1094D8"), clusters['P']};
+        if (clusters.contains('E'))
+            groups << CoreGroup {QCoreApplication::translate("CPUDetailGrapTable", "Efficiency cores (%1)").arg(clusters['E'].size()),
+                                 "E", QColor("#00B4C7"), clusters['E']};
+        return groups;
+    }
+
+    CoreGroup all {QCoreApplication::translate("CPUDetailGrapTable", "Cores (%1)").arg(cpuCount), QString(), QColor("#1094D8"), {}};
+    for (int i = 0; i < cpuCount; ++i)
+        all.cores << i;
+    groups << all;
+    return groups;
+}
+
+} // namespace
 
 CPUDetailGrapTableItem::CPUDetailGrapTableItem(CPUInfoModel *model, int index, QWidget *parent): QWidget(parent), m_cpuInfomodel(model), m_index(index)
 {
@@ -59,7 +142,19 @@ void CPUDetailGrapTableItem::setMode(int mode)
 {
     qCDebug(app) << "CPUDetailGrapTableItem::setMode" << mode;
     m_mode = mode;
-    setToolTip(3 == m_mode ? ("CPU" + QString::number(m_index)) : "");
+    setToolTip((3 == m_mode || 4 == m_mode) ? ("CPU" + QString::number(m_index)) : "");
+    update();
+}
+
+void CPUDetailGrapTableItem::setLabel(const QString &label)
+{
+    m_label = label;
+    update();
+}
+
+void CPUDetailGrapTableItem::setHistory(const QList<qreal> &percents)
+{
+    m_cpuPercents = percents;
     update();
 }
 
@@ -118,6 +213,65 @@ void CPUDetailGrapTableItem::paintEvent(QPaintEvent *event)
         drawSimpleMode(painter);
     else if (3 == m_mode)
         drawTextMode(painter);
+    else if (4 == m_mode)
+        drawTileMode(painter);
+}
+
+void CPUDetailGrapTableItem::drawTileMode(QPainter &painter)
+{
+    const int pensize = 1;
+    auto palette = DGuiApplicationHelper::instance()->applicationPalette();
+
+    QFont font = DApplication::font();
+    font.setPointSizeF(font.pointSizeF() - 1);
+    painter.setFont(font);
+    painter.setRenderHints(QPainter::Antialiasing);
+    const int textHeight = painter.fontMetrics().height();
+
+    const QRect textRect(pensize, 0, width() - 2 * pensize, textHeight);
+    painter.setPen(palette.color(DPalette::TextTips));
+    painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, m_label);
+
+    QFont valueFont = font;
+    valueFont.setWeight(QFont::Medium);
+    painter.setFont(valueFont);
+    painter.setPen(palette.color(QPalette::Text));
+    painter.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter,
+                     QString("%1%").arg(qRound(m_cpuPercents.value(0) * 100)));
+
+    const QRect graphicRect(pensize, textHeight + 2, width() - 2 * pensize, height() - textHeight - 2 - pensize);
+    drawBackground(painter, graphicRect);
+
+    if (m_cpuPercents.isEmpty())
+        return;
+
+    painter.setClipRect(graphicRect);
+
+    // newest sample at the right edge, 30 intervals back to the left edge
+    auto pointAt = [&](int i) {
+        return QPointF(graphicRect.x() + graphicRect.width() * (1.0 - i / 30.0),
+                       graphicRect.y() + (1.0 - m_cpuPercents.value(i)) * graphicRect.height());
+    };
+    QPainterPath curve;
+    QPointF sp = pointAt(0);
+    curve.moveTo(sp);
+    for (int i = 1; i <= 30 && i < m_cpuPercents.count(); ++i) {
+        const QPointF ep = pointAt(i);
+        curve.cubicTo(QPointF((sp.x() + ep.x()) / 2, sp.y()), QPointF((sp.x() + ep.x()) / 2, ep.y()), ep);
+        sp = ep;
+    }
+
+    QPainterPath area = curve;
+    area.lineTo(sp.x(), graphicRect.bottom() + 1);
+    area.lineTo(graphicRect.right() + 1, graphicRect.bottom() + 1);
+    area.closeSubpath();
+    QColor fill = m_color;
+    fill.setAlphaF(0.2);
+    painter.fillPath(area, fill);
+
+    painter.setPen(QPen(m_color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawPath(curve);
 }
 
 void CPUDetailGrapTableItem::drawNormalMode(QPainter &painter)
@@ -363,6 +517,9 @@ CPUDetailWidget::CPUDetailWidget(QWidget *parent) : BaseDetailViewWidget(parent)
     CPUInfoModel *cpuInfomodel = CPUInfoModel::instance();
 
     m_graphicsTable = new CPUDetailGrapTable(cpuInfomodel, this);
+    // the switch button restores the last mode chosen
+    if (m_isMultiCoreMode)
+        m_graphicsTable->setMutliCoreMode(true);
     m_summary  = new  CPUDetailSummaryTable(cpuInfomodel, this);
     m_summary->setObjectName("Summary");
     m_summary->setAccessibleName("Summary");
@@ -393,6 +550,9 @@ void CPUDetailWidget::detailFontChanged(const QFont &font)
 CPUDetailGrapTable::CPUDetailGrapTable(CPUInfoModel *model, QWidget *parent): QWidget(parent)
 {
     qCDebug(app) << "CPUDetailGrapTable constructor";
+    // connected before any item, so items created on a later update already
+    // see that update's sample in the history
+    connect(model, &CPUInfoModel::modelUpdated, this, &CPUDetailGrapTable::recordSample);
     if (m_isMutliCoreMode) {
         qCDebug(app) << "Setting multi-core layout";
         setMultiModeLayout(model);
@@ -401,6 +561,22 @@ CPUDetailGrapTable::CPUDetailGrapTable(CPUInfoModel *model, QWidget *parent): QW
         setSingleModeLayout(model);
     }
     m_cpuInfoModel = model;
+}
+
+void CPUDetailGrapTable::recordSample()
+{
+    auto push = [](QList<qreal> &history, qreal percent) {
+        history.prepend(std::isnan(percent) ? 0. : percent / 100.0);
+        while (history.size() > 31)
+            history.removeLast();
+    };
+
+    push(m_allHistory, m_cpuInfoModel->cpuAllPercent());
+    const QList<qreal> percents = m_cpuInfoModel->cpuPercentList();
+    if (m_coreHistory.size() < percents.size())
+        m_coreHistory.resize(percents.size());
+    for (int i = 0; i < percents.size(); ++i)
+        push(m_coreHistory[i], percents.at(i));
 }
 
 void CPUDetailGrapTable::setMutliCoreMode(bool isMutliCoreMode)
@@ -444,6 +620,7 @@ void CPUDetailGrapTable::setSingleModeLayout(CPUInfoModel *model)
     item->setMode(1);
     item->setMultiCoreMode(false);
     item->setColor(cpuColor);
+    item->setHistory(m_allHistory);
     graphicsLayout->addWidget(item, 0, 0);
 
     setLayout(graphicsLayout);
@@ -461,116 +638,84 @@ void CPUDetailGrapTable::setMultiModeLayout(CPUInfoModel *model)
     graphicsLayout->setHorizontalSpacing(10);
     graphicsLayout->setVerticalSpacing(10);
 
-    int cpuCount = int(sysconf(_SC_NPROCESSORS_ONLN));
+    graphicsLayout->setVerticalSpacing(6);
 
-    QList<QColor> cpuColors;
-    cpuColors << "#1094D8"
-              << "#F7B300"
-              << "#55D500"
-              << "#C362FF"
-              << "#FF2997"
-              << "#00B4C7"
-              << "#F8E71C"
-              << "#FB1818"
-              << "#8544FF"
-              << "#00D7AB"
-              << "#00D7AB"
-              << "#FF00FF"
-              << "#30BF03"
-              << "#7E41F1"
-              << "#2CA7F8"
-              << "#A005CE";
+    const QList<CoreGroup> groups = coreGroups(int(sysconf(_SC_NPROCESSORS_ONLN)));
 
-    if (1 == cpuCount) {
-        qCDebug(app) << "CPU count is 1";
-        CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, 0, this);
-        item->setMode(1);
-        item->setMultiCoreMode(false);
-        item->setColor(cpuColors[0]);
-        graphicsLayout->addWidget(item, 0, 0);
-    } else if (2 == cpuCount) {
-        qCDebug(app) << "CPU count is 2";
-        for (int i = 0; i < cpuCount; ++i) {
-            CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, i, this);
-            item->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            item->setMode(1);
-            item->setMultiCoreMode(true);
-            item->setColor(cpuColors[i % cpuColors.size()]);
-            graphicsLayout->addWidget(item, i / 2, i % 2);
-        }
-    } else if (4 == cpuCount) {
-        qCDebug(app) << "CPU count is 4";
-        for (int i = 0; i < cpuCount; ++i) {
-            CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, i, this);
-            item->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            item->setMode(1);
-            item->setMultiCoreMode(true);
-            item->setColor(cpuColors[i % cpuColors.size()]);
-            graphicsLayout->addWidget(item, i / 2, i % 2);
-        }
+    // the same column count for every group keeps all tiles the same width
+    int columns = 1;
+    for (const CoreGroup &group : groups)
+        columns = qMax(columns, qMin(int(group.cores.size()), kMaxCoreColumns));
+    for (int c = 0; c < columns; ++c)
+        graphicsLayout->setColumnStretch(c, 1);
 
-    } else if (8 == cpuCount) {
-        qCDebug(app) << "CPU count is 8";
-        for (int i = 0; i < cpuCount; ++i) {
-            CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, i, this);
-            item->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            item->setMode(1);
-            item->setMultiCoreMode(true);
-            item->setColor(cpuColors[i % cpuColors.size()]);
-            graphicsLayout->addWidget(item, i / 4, i % 4);
-        }
-    } else if (16 == cpuCount) {
-        qCDebug(app) << "CPU count is 16";
-        for (int i = 0; i < cpuCount; ++i) {
-            CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, i, this);
-            item->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            item->setMode(2);
-            item->setMultiCoreMode(true);
-            item->setColor(cpuColors[i % cpuColors.size()]);
-            graphicsLayout->addWidget(item, i / 4, i % 4);
-        }
-    } else if (32 == cpuCount) {//8*4
-        qCDebug(app) << "CPU count is 32";
-        for (int i = 0; i < cpuCount; ++i) {
-            CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, i, this);
-            item->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            item->setMode(2);
-            item->setMultiCoreMode(true);
-            item->setColor(cpuColors[i % cpuColors.size()]);
-            graphicsLayout->addWidget(item, i / 8, i % 8);
-        }
+    int row = 0;
+    for (const CoreGroup &group : groups) {
+        auto *header = new CPUCoreGroupHeader(group.title, group.color, group.cores, this);
+        graphicsLayout->addWidget(header, row++, 0, 1, columns);
 
-        graphicsLayout->setHorizontalSpacing(6);
-        graphicsLayout->setVerticalSpacing(6);
-    } else if (32 < cpuCount) {
-        qCDebug(app) << "CPU count is greater than 32";
-        for (int i = 0; i < cpuCount; ++i) {
-            CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, i, this);
+        for (int i = 0; i < group.cores.size(); ++i) {
+            const int core = group.cores.at(i);
+            auto *item = new CPUDetailGrapTableItem(model, core, this);
             item->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            item->setMode(3);
+            item->setMode(4);
             item->setMultiCoreMode(true);
-            item->setColor(cpuColors[i % cpuColors.size()]);
-            if ((i % 8) == 7)
-                item->sethorizontal(true);
-            if ((i / 8) == (cpuCount / 8 - 1))
-                item->setVerticalLast(true);
-            graphicsLayout->addWidget(item, i / 8, i % 8);
+            item->setColor(group.color);
+            item->setHistory(m_coreHistory.value(core));
+            item->setLabel(group.prefix.isEmpty() ? QString("CPU%1").arg(core)
+                                                  : group.prefix + QString::number(i + 1));
+            graphicsLayout->addWidget(item, row + i / columns, i % columns);
         }
-
-        graphicsLayout->setHorizontalSpacing(0);
-        graphicsLayout->setVerticalSpacing(0);
-    } else {
-        //模式2
-        qCDebug(app) << "CPU count is less than 32";
-        for (int i = 0; i < cpuCount; ++i) {
-            CPUDetailGrapTableItem *item = new CPUDetailGrapTableItem(model, i, this);
-            item->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            item->setMode(2);
-            item->setMultiCoreMode(true);
-            item->setColor(cpuColors[i % cpuColors.size()]);
-            graphicsLayout->addWidget(item, i / 16, i % 16);
-        }
+        const int tileRows = int(group.cores.size() + columns - 1) / columns;
+        for (int r = row; r < row + tileRows; ++r)
+            graphicsLayout->setRowStretch(r, 1);
+        row += tileRows;
     }
 
     setLayout(graphicsLayout);
+}
+
+CPUCoreGroupHeader::CPUCoreGroupHeader(const QString &title, const QColor &color, const QList<int> &cores, QWidget *parent)
+    : QWidget(parent), m_title(title), m_color(color), m_cores(cores)
+{
+    QFont font = DApplication::font();
+    font.setPointSizeF(font.pointSizeF() - 1);
+    setFont(font);
+    setFixedHeight(QFontMetrics(font).height() + 6);
+    connect(CPUInfoModel::instance(), &CPUInfoModel::modelUpdated, this, &CPUCoreGroupHeader::updateStat);
+    updateStat();
+}
+
+void CPUCoreGroupHeader::updateStat()
+{
+    const QList<qreal> percents = CPUInfoModel::instance()->cpuPercentList();
+    qreal sum = 0.;
+    int n = 0;
+    for (int core : m_cores) {
+        const qreal v = percents.value(core, qQNaN());
+        if (!std::isnan(v)) {
+            sum += v;
+            ++n;
+        }
+    }
+    m_average = n ? sum / n : 0.;
+    update();
+}
+
+void CPUCoreGroupHeader::paintEvent(QPaintEvent *event)
+{
+    Q_UNUSED(event)
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    auto palette = DGuiApplicationHelper::instance()->applicationPalette();
+
+    const int dot = 8;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(m_color);
+    painter.drawEllipse(QRectF(1, (height() - dot) / 2.0, dot, dot));
+
+    const QRect textRect = rect().adjusted(dot + 8, 0, -1, 0);
+    painter.setPen(palette.color(DPalette::TextTips));
+    painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, m_title);
+    painter.drawText(textRect, Qt::AlignRight | Qt::AlignVCenter, tr("Average %1%").arg(qRound(m_average)));
 }

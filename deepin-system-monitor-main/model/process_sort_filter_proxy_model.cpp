@@ -217,6 +217,15 @@ bool ProcessSortFilterProxyModel::lessThan(const QModelIndex &left, const QModel
             return lcpu.toDouble() < rcpu.toDouble();
         }
     }
+    case ProcessTableModel::kProcessGPUColumn: {
+        // GPU share first, then CPU
+        const qreal lgpu = left.data(Qt::UserRole).toReal();
+        const qreal rgpu = right.data(Qt::UserRole).toReal();
+        if (qFuzzyCompare(1 + lgpu, 1 + rgpu))
+            return left.sibling(left.row(), ProcessTableModel::kProcessCPUColumn).data(Qt::UserRole).toDouble()
+                   < right.sibling(right.row(), ProcessTableModel::kProcessCPUColumn).data(Qt::UserRole).toDouble();
+        return lgpu < rgpu;
+    }
     case ProcessTableModel::kProcessUploadColumn: {
         qCDebug(app) << "Sorting by upload speed";
         qreal lkbs, rkbs;

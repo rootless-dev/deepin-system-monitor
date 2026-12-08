@@ -27,13 +27,19 @@ else()
   # -Wl, -O2 Enable linker optimizations
   # -Wl, --gc-sections Remove unused code resulting from -fdsta-sections and
   # -ffunction-sections
-  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2 -Wl,--gc-sections")
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -O2 -Wl,--gc-sections")
+  set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -O2")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -O2")
+  # macOS equivalent of --gc-sections
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-dead_strip")
 endif()
 
-#安全加固编译参数
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -pie -fstack-protector-all")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -pie -fstack-protector-all")
+# Hardening. Apple's ld has no -z relro/now/noexecstack: those are the defaults
+# on macOS, and every executable is PIE.
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstack-protector-all")
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fstack-protector-all")
+
+# The vendored DTK is installed here by scripts/build-dtk-macos.sh.
+list(PREPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/.deps/dtk")
 
 #判断龙芯架构
 if(${CMAKE_SYSTEM_PROCESSOR} MATCHES "mips64")
@@ -69,20 +75,13 @@ message(STATUS "Build with DTK: ${DTK_VERSION_MAJOR}")
 set(QT_NS Qt${QT_VERSION_MAJOR})
 set(DTK_NS Dtk${DTK_VERSION_MAJOR})
 
+# Deepin's chameleon QStyle, linked statically into the app
+ADD_SUBDIRECTORY(3rdparty/dtk/chameleon)
+
 #系统监视器主应用
 ADD_SUBDIRECTORY(deepin-system-monitor-main)
-#系统监视器插件
-ADD_SUBDIRECTORY(deepin-system-monitor-plugin)
-#系统监视器插件弹出应用
-ADD_SUBDIRECTORY(deepin-system-monitor-plugin-popup)
-#系统监视器安全等级保护守护应用
-ADD_SUBDIRECTORY(deepin-system-monitor-daemon)
-#系统监视器提示
-ADD_SUBDIRECTORY(deepin-system-monitor-server)
-#系统监视器后端提权处理服务
-ADD_SUBDIRECTORY(deepin-system-monitor-system-server)
-#dde-shell 系统监视器插件
-ADD_SUBDIRECTORY(deepin-system-monitor-dde-shell-plugin)
+# The dock plugins, the popup, the daemons and the privileged D-Bus services
+# are parts of the Deepin desktop and are not built by the macOS port.
 
 #单元测试
 if(DOTEST)
@@ -124,3 +123,9 @@ else()
     install(FILES ${system_monitor_plugin_server} DESTINATION ${CMAKE_INSTALL_PREFIX}/share/dsg/configs/${APPID}/)
     message("-- DConfig fallback: installing config files directly")
 endif()
+
+# Stage the DConfig meta files in the build tree, where main.cpp points
+# DSG_DATA_DIRS when it is unset, so a build runs with the shipped defaults
+# (the log rules among them) without being installed.
+set(DSG_BUILD_DIR ${CMAKE_BINARY_DIR}/share/dsg/configs/${APPID})
+configure_file(${system_monitor_main} ${DSG_BUILD_DIR}/org.deepin.system-monitor.json COPYONLY)

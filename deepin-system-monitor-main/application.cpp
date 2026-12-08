@@ -8,7 +8,7 @@
 
 #include "common/thread_manager.h"
 #include "system/system_monitor_thread.h"
-#include "system/netif_monitor_thread.h"
+#include "system/nettop_monitor.h"
 #include "process/process_db.h"
 #include "ddlog.h"
 
@@ -30,7 +30,10 @@ Application::Application(int &argc, char **argv)
     qRegisterMetaType<ErrorContext>("ErrorContext");
 
     ThreadManager::instance()->attach(new SystemMonitorThread);
-    ThreadManager::instance()->attach(new NetifMonitorThread);
+    // macOS: per-process traffic comes from nettop instead of the libpcap capture
+    // thread (NetifMonitorThread), which needs BPF access. Created here so it
+    // lives on the GUI thread, which its QProcess needs.
+    NettopMonitor::instance();
 }
 
 Application::~Application()
@@ -58,9 +61,7 @@ bool Application::event(QEvent *event)
         SystemMonitorThread *thread = ThreadManager::instance()->thread<SystemMonitorThread>(BaseThread::kSystemMonitorThread);
         thread->start();
     } else if (event && event->type() == kNetifStartEventType) {
-        // qCDebug(app) << "kNetifStartEventType";
-        NetifMonitorThread *thread = ThreadManager::instance()->thread<NetifMonitorThread>(BaseThread::kNetifMonitorThread);
-        thread->start();
+        NettopMonitor::instance()->start();
     }
     return DApplication::event(event);
 }

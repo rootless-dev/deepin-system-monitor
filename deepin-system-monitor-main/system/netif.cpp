@@ -5,162 +5,149 @@
 
 #include "netif.h"
 #include "ddlog.h"
+#include "wifi_info.h"
 
-#include "nl_addr.h"
-#include "nl_hwaddr.h"
-#include "nl_link.h"
-#include "wireless.h"
+#include <QtGlobal>
 
-#include <QProcess>
-#include <QRegularExpression>
-#include <QRegularExpressionMatch>
-
-#include <linux/sockios.h>
-#include <netlink/addr.h>
-#include <netlink/route/link.h>
-#include <sys/ioctl.h>
-#include <unistd.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/if_mib.h>
+#include <net/if_types.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
 
 using namespace DDLog;
+
+namespace {
+
+QByteArray formatLinkAddress(const struct sockaddr_dl *sdl)
+{
+    if (!sdl || sdl->sdl_alen == 0)
+        return {};
+    const auto *mac = reinterpret_cast<const unsigned char *>(LLADDR(sdl));
+    QByteArray buffer;
+    for (int i = 0; i < sdl->sdl_alen; ++i) {
+        if (i)
+            buffer.append(':');
+        buffer.append(QByteArray::number(mac[i], 16).rightJustified(2, '0'));
+    }
+    return buffer;
+}
+
+QByteArray connectionTypeName(uint8_t ifiType, const QByteArray &ifname)
+{
+    switch (ifiType) {
+    case IFT_ETHER: return "Ethernet"; // Wi-Fi too, like ARPHRD_ETHER on Linux
+    case IFT_LOOP: return "Local Loopback";
+    case IFT_GIF: return "Generic Tunnel";
+    case IFT_STF: return "6to4";
+    case IFT_BRIDGE: return "Bridge";
+    case IFT_PPP: return "PPP";
+    case IFT_CELLULAR: return "Cellular";
+    default: break;
+    }
+    if (ifname.startsWith("utun") || ifname.startsWith("ipsec"))
+        return "Tunnel";
+    return "Unknown";
+}
+
+} // namespace
 
 namespace core {
 namespace system {
 
-NetifInfo::NetifInfo() : d(new NetifInfoPrivate()) {
-  qCDebug(app) << "NetifInfo constructor";
+bool readInterfaceCounters(unsigned int ifindex, quint64 &rxBytes, quint64 &txBytes)
+{
+    int mib[6] = {CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, static_cast<int>(ifindex), IFDATA_GENERAL};
+    struct ifmibdata data {};
+    size_t len = sizeof(data);
+    if (sysctl(mib, 6, &data, &len, nullptr, 0) != 0)
+        return false;
+    rxBytes = data.ifmd_data.ifi_ibytes;
+    txBytes = data.ifmd_data.ifi_obytes;
+    return true;
 }
-NetifInfo::NetifInfo(const NetifInfo &other) : d(other.d) {
-  qCDebug(app) << "NetifInfo copy constructor";
-}
-NetifInfo &NetifInfo::operator=(const NetifInfo &rhs) {
-  qCDebug(app) << "NetifInfo assignment operator";
-  if (this == &rhs)
-    return *this;
 
-  d = rhs.d;
-  return *this;
+NetifInfo::NetifInfo() : d(new NetifInfoPrivate()) {}
+
+NetifInfo::NetifInfo(const NetifInfo &other) : d(other.d) {}
+
+NetifInfo &NetifInfo::operator=(const NetifInfo &rhs)
+{
+    if (this == &rhs)
+        return *this;
+
+    d = rhs.d;
+    return *this;
 }
-NetifInfo::~NetifInfo() {
-  // qCDebug(app) << "NetifInfo destructor";
-}
+
+NetifInfo::~NetifInfo() {}
 
 void NetifInfo::set_recv_bps(qreal recv_bps) { d->recv_bps = recv_bps; }
 
 void NetifInfo::set_sent_bps(qreal sent_bps) { d->sent_bps = sent_bps; }
 
-void NetifInfo::updateHWAddr(const QByteArray ifname) {
-  qCDebug(app) << "Updating HW address info for" << ifname;
-  NLHWAddr nl_hwaddr(ifname);
-  d->conn_type = nl_hwaddr.conn_type();
-  qCDebug(app) << "Connection type for" << ifname << "is" << d->conn_type;
+void NetifInfo::updateLinkInfo(const struct ifaddrs *ifa)
+{
+    if (!ifa || !ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK) {
+        qCWarning(app) << "updateLinkInfo needs the AF_LINK entry of an interface";
+        return;
+    }
+
+    const auto *sdl = reinterpret_cast<const struct sockaddr_dl *>(ifa->ifa_addr);
+    const auto *data = static_cast<const struct if_data *>(ifa->ifa_data);
+
+    d->ifname = ifa->ifa_name;
+    d->index = sdl->sdl_index;
+    d->flags = ifa->ifa_flags;
+    d->hw_addr = formatLinkAddress(sdl);
+    d->carrier = (ifa->ifa_flags & IFF_RUNNING) ? 1 : 0;
+    d->oper_stat = d->carrier;
+
+    if (data) {
+        d->mtu = data->ifi_mtu;
+        d->arp_type = data->ifi_type;
+        d->conn_type = connectionTypeName(data->ifi_type, d->ifname);
+        // ifi_baudrate is in bit/s; the UI expects Mbit/s like ethtool reports
+        d->speed = static_cast<uint>(data->ifi_baudrate / 1000000);
+
+        d->rx_packets = data->ifi_ipackets;
+        d->rx_bytes = data->ifi_ibytes;
+        d->rx_errors = data->ifi_ierrors;
+        d->rx_dropped = data->ifi_iqdrops;
+        d->tx_packets = data->ifi_opackets;
+        d->tx_bytes = data->ifi_obytes;
+        quint64 rx = 0, tx = 0;
+        if (readInterfaceCounters(sdl->sdl_index, rx, tx)) {
+            d->rx_bytes = rx;
+            d->tx_bytes = tx;
+        }
+        d->tx_errors = data->ifi_oerrors;
+        d->collisions = data->ifi_collisions;
+    }
+
+    updateWirelessInfo();
 }
 
-void NetifInfo::updateLinkInfo(const NLLink *link) {
-  if (!link) {
-    qCWarning(app) << "updateLinkInfo called with null link";
-    return;
-  }
+void NetifInfo::updateWirelessInfo()
+{
+    WifiInfo wifi;
+    if (!readWifiInfo(d->ifname, wifi)) {
+        d->isWireless = false;
+        return;
+    }
 
-  qCDebug(app) << "Updating link info for" << link->ifname();
-
-  d->index = link->ifindex();
-  d->ifname = link->ifname();
-  d->alias = link->alias();
-
-  d->mtu = link->mtu();
-  d->flags = link->flags();
-  d->arp_type = link->arp_type();
-  d->txqlen = link->txqlen();
-  d->carrier_changes = link->carrier_changes();
-  d->carrier = link->carrier();
-  d->oper_stat = link->oper_stat();
-  d->link_mode = link->link_mode();
-  d->hw_addr = link->addr();
-  d->hw_bcast = link->bcast();
-
-  // ====link params====
-
-  QByteArray conn_type;
-  QString brand;
-
-  // ====stats====
-
-  d->rx_packets = link->rx_packets();
-  d->rx_bytes = link->rx_bytes();
-  d->rx_errors = link->rx_errors();
-  d->rx_dropped = link->rx_dropped();
-  d->rx_fifo = link->rx_fifo();
-  d->rx_frame = link->rx_frame();
-
-  d->tx_packets = link->tx_packets();
-  d->tx_bytes = link->tx_bytes();
-  d->tx_errors = link->tx_errors();
-  d->tx_dropped = link->tx_dropped();
-  d->tx_fifo = link->tx_fifo();
-  d->tx_carrier = link->tx_carrier();
-  d->collisions = link->collisions();
-
-  this->updateWirelessInfo();
-  this->updateBrandInfo();
-  this->updateHWAddr(d->ifname);
-  qCDebug(app) << "Finished updating link info for" << d->ifname;
-}
-
-void NetifInfo::updateWirelessInfo() {
-  qCDebug(app) << "Updating wireless info for" << d->ifname;
-  wireless wireless1(d->ifname);
-  if (wireless1.is_wireless()) {
-    qCDebug(app) << d->ifname << "is a wireless device";
     d->isWireless = true;
-    d->iw_info->essid = wireless1.essid();
-    d->iw_info->qual.qual = wireless1.link_quality();
-    d->iw_info->qual.level = wireless1.signal_levle();
-    d->iw_info->qual.noise = wireless1.noise_level();
-    // 速率
-    auto speed = getWirelessSpeed(d->ifname);
-    if (speed >= 0)
-      d->speed = static_cast<uint>(speed);
-  } else {
-    qCDebug(app) << d->ifname << "is not a wireless device";
-    d->isWireless = false;
-  }
-}
-
-void NetifInfo::updateBrandInfo() {
-  qCDebug(app) << "Updating brand info for" << d->ifname;
-  struct ifreq ifr;
-  struct ethtool_cmd ecmd;
-
-  ecmd.cmd = 0x00000001;
-  memset(&ifr, 0, sizeof(ifr));
-  strcpy(ifr.ifr_name, d->ifname);
-
-  ifr.ifr_data = reinterpret_cast<caddr_t>(&ecmd);
-  int fd = socket(PF_INET, SOCK_DGRAM, 0);
-  if (ioctl(fd, SIOCETHTOOL, &ifr) == 0) {
-    d->speed = ecmd.speed;
-    qCDebug(app) << "Got speed via ioctl:" << d->speed;
-  }
-  close(fd);
-}
-
-double NetifInfo::getWirelessSpeed(const QString &interface) {
-  QProcess process;
-  process.start("iw", QStringList() << "dev" << interface << "link");
-  process.waitForFinished();
-  QString output = process.readAllStandardOutput();
-
-  // 解析发送速率，实测发现控制中心显示的速率是 tx bitrate，所以这里只捕获 tx
-  // bitrate
-  QRegularExpression txRegex("tx bitrate:\\s+(\\d+\\.?\\d*)\\s+(\\w+)");
-  QRegularExpressionMatch txMatch = txRegex.match(output);
-
-  if (txMatch.hasMatch()) {
-    double rate = txMatch.captured(1).toDouble();
-    return static_cast<long>(rate);
-  }
-
-  return -1; // 表示无法获取速率
+    d->iw_info->essid = wifi.ssid;
+    // Map RSSI to the 0-100 scale the UI expects (-100 dBm -> 0 %, -40 dBm -> 100 %),
+    // the inverse of the mapping done in NetInfoModel.
+    const int percent = qBound(0, static_cast<int>((wifi.rssi + 100) * 100 / 60), 100);
+    d->iw_info->qual.qual = static_cast<uint8_t>(percent);
+    d->iw_info->qual.level = percent;
+    d->iw_info->qual.noise = wifi.noise;
+    if (wifi.txRateMbps > 0)
+        d->speed = static_cast<uint>(wifi.txRateMbps);
 }
 
 } // namespace system

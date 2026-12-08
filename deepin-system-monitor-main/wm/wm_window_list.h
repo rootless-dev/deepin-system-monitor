@@ -6,11 +6,13 @@
 #ifndef WM_WINDOW_LIST_H
 #define WM_WINDOW_LIST_H
 
-#include "wm_connection.h"
-#include "wm_atom.h"
-#include "wm_info.h"
-
+#include <QImage>
+#include <QList>
+#include <QMap>
 #include <QObject>
+#include <QString>
+
+#include <sys/types.h>
 
 namespace core {
 namespace process {
@@ -21,16 +23,12 @@ class Process;
 namespace core {
 namespace wm {
 
-union size_u {
-    struct size_t {
-        uint w;
-        uint h;
-    } s;
-    uint64_t k;
-};
-
 /**
- * @brief The WMWindowList class
+ * Which processes are applications, as the user sees them.
+ *
+ * macOS: built from NSWorkspace's running applications instead of the X11 client
+ * list. A "regular" app (Dock icon, windows) counts as a GUI app; an "accessory"
+ * app (menu bar extra, no Dock icon) counts as a tray app.
  */
 class WMWindowList : public QObject
 {
@@ -49,23 +47,19 @@ public:
     bool isGuiApp(pid_t pid) const;
     bool isDesktopEntryApp(pid_t pid) const;
     void addDesktopEntryApp(core::process::Process *proc);
-
     void removeDesktopEntryApp(pid_t pid);
+
     void updateWindowListCache();
 
 private:
-    QList<WMWId> getTrayWindows() const;
-    WMWindow getWindowInfo(WMWId winId);
-    pid_t getWindowPid(WMWId window) const;
-    QStringList getWindowType(WMWId winId) const;
-    QByteArray getAtomName(xcb_connection_t *conn, xcb_atom_t atom) const;
+    struct AppEntry {
+        QString title;
+        QImage icon;
+    };
 
-private:
-    std::multimap<pid_t, WMWindow> m_guiAppcache;
-    std::multimap<pid_t, WMWindow> m_trayAppcache;
-
+    QMap<pid_t, AppEntry> m_guiAppcache;
+    QMap<pid_t, AppEntry> m_trayAppcache;
     QList<pid_t> m_desktopEntryCache;
-    WMConnection m_conn;
 };
 
 } // namespace wm

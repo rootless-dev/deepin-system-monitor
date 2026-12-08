@@ -13,39 +13,92 @@
 #include "common/thread_manager.h"
 #include "system/system_monitor_thread.h"
 #include "packet.h"
-#include <DSysInfo>
 
 #include <QString>
-#include <QtDBus>
-#include <QFileInfo>
-#include <QDir>
+#include <QSysInfo>
+#include <QVector>
 
 #include <sys/time.h>
 #include <unistd.h>
 #include <sys/types.h>
+#include <sys/sysctl.h>
 #include <sys/utsname.h>
 #include <errno.h>
 #include <stdio.h>
-#include <sys/sysinfo.h>
+#include <stdlib.h>
+#include <string.h>
 #include <arpa/inet.h>
+#include <libproc.h>
+#include <mach/mach.h>
+#include <mach/processor_set.h>
 #include "common/hash.h"
-
-#define PROC_PATH_SOCK_TCP  "/proc/net/tcp"
-#define PROC_PATH_SOCK_TCP6 "/proc/net/tcp6"
-#define PROC_PATH_SOCK_UDP  "/proc/net/udp"
-#define PROC_PATH_SOCK_UDP6 "/proc/net/udp6"
 
 using namespace common::alloc;
 using namespace common::core;
 using namespace common::error;
 using namespace core::system;
 using namespace DDLog;
-DCORE_USE_NAMESPACE
 
-#define PROC_PATH_FILE_NR "/proc/sys/fs/file-nr"
-#define PROC_PATH_UPTIME "/proc/uptime"
-#define PROC_PATH_STAT "/proc/stat"
-#define PROC_PATH_LOADAVG "/proc/loadavg"
+namespace {
+
+// Task and thread counts for the whole system. Works without privileges,
+// unlike walking every process with proc_pidinfo().
+bool readProcessorSetLoad(quint32 &tasks, quint32 &threads)
+{
+    processor_set_name_t pset;
+    if (processor_set_default(mach_host_self(), &pset) != KERN_SUCCESS)
+        return false;
+
+    processor_set_load_info_data_t info {};
+    mach_msg_type_number_t count = PROCESSOR_SET_LOAD_INFO_COUNT;
+    kern_return_t kr = processor_set_statistics(pset, PROCESSOR_SET_LOAD_INFO,
+                                                reinterpret_cast<processor_set_info_t>(&info), &count);
+    mach_port_deallocate(mach_task_self(), pset);
+    if (kr != KERN_SUCCESS)
+        return false;
+
+    tasks = static_cast<quint32>(info.task_count);
+    threads = static_cast<quint32>(info.thread_count);
+    return true;
+}
+
+QVector<pid_t> listAllPids()
+{
+    int n = proc_listallpids(nullptr, 0);
+    if (n <= 0)
+        return {};
+    // the process table can grow between the two calls
+    QVector<pid_t> pids(n + 64);
+    n = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+    if (n <= 0)
+        return {};
+    pids.resize(n);
+    return pids;
+}
+
+QVector<proc_fdinfo> listFds(pid_t pid)
+{
+    int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nullptr, 0);
+    if (size <= 0)
+        return {};
+    QVector<proc_fdinfo> fds(size / static_cast<int>(sizeof(proc_fdinfo)) + 16);
+    size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.data(),
+                        static_cast<int>(fds.size() * sizeof(proc_fdinfo)));
+    if (size <= 0)
+        return {};
+    fds.resize(size / static_cast<int>(sizeof(proc_fdinfo)));
+    return fds;
+}
+
+void insertPattern(SockStatMap &statMap, const QString &pattern, const SockStat &stat)
+{
+    uint64_t cchash[2] {};
+    const QByteArray fmtbuf = pattern.toLocal8Bit();
+    util::common::hash(fmtbuf.constData(), fmtbuf.length(), util::common::global_seed, cchash);
+    statMap.insert(cchash[0], stat);
+}
+
+} // namespace
 
 namespace core {
 namespace system {
@@ -73,7 +126,6 @@ SysInfo &SysInfo::operator=(const SysInfo &rhs)
 
 SysInfo::~SysInfo()
 {
-    // qCDebug(app) << "SysInfo destroyed";
 }
 
 SysInfo *SysInfo::instance()
@@ -82,152 +134,73 @@ SysInfo *SysInfo::instance()
     return monitor->sysInfo();
 }
 
+/**
+ * macOS has no /proc/net/{tcp,udp}. Walk the socket descriptors of every process
+ * we are allowed to inspect instead. The kernel socket handle (soi_so) stands in
+ * for the Linux socket inode: Process collects the same handles for its own
+ * sockets, which is how captured packets are attributed to processes.
+ */
 bool SysInfo::readSockStat(SockStatMap &statMap)
 {
-    qCDebug(app) << "Reading socket statistics...";
-    bool ok {true};
-
-    auto parseSocks = [](int family, int proto, const char *proc, SockStatMap & statMap) -> bool {
-        qCDebug(app) << "Parsing socket stats from" << proc;
-        bool ok {true};
-        FILE *fp {};
-        const size_t BLEN = 4096;
-        QByteArray buffer {BLEN, 0};
-        int nr {};
-        ino_t ino {};
-        char s_addr[128] {}, d_addr[128] {};
-        uint64_t hash {};
-        QByteArray fmtbuf {};
-        uint64_t cchash[2] {};
-        QString patternA {}, patternB {};
-        int count = 0;
-
-        errno = 0;
-        if (!(fp = fopen(proc, "r")))
-        {
-            qCWarning(app) << "Failed to open" << proc << ":" << strerror(errno);
-            return !ok;
-        }
-
-        while (fgets(buffer.data(), BLEN, fp))
-        {
-            auto stat = QSharedPointer<struct sock_stat_t>::create();
-
-            //*****************************************************************
-            nr = sscanf(buffer.data(), "%*s %64[0-9A-Fa-f]:%x %64[0-9A-Fa-f]:%x %*x %*s %*s %*s %u %*u %ld",
-                        s_addr,
-                        &stat->s_port,
-                        d_addr,
-                        &stat->d_port,
-                        &stat->uid,
-                        &ino);
-
-            // ignore first line
-            if (nr == 0)
-                continue;
-
-            // socket still in waiting state
-            if (ino == 0) {
-                continue;
-            }
-            count++;
-
-            stat->ino = ino;
-            stat->sa_family = family;
-            stat->proto = proto;
-
-            // saddr & daddr
-            if (family == AF_INET6) {
-                sscanf(s_addr, "%08x%08x%08x%08x",
-                       &stat->s_addr.in6.s6_addr32[0],
-                       &stat->s_addr.in6.s6_addr32[1],
-                       &stat->s_addr.in6.s6_addr32[2],
-                       &stat->s_addr.in6.s6_addr32[3]);
-                sscanf(d_addr, "%08x%08x%08x%08x",
-                       &stat->d_addr.in6.s6_addr32[0],
-                       &stat->d_addr.in6.s6_addr32[1],
-                       &stat->d_addr.in6.s6_addr32[2],
-                       &stat->d_addr.in6.s6_addr32[3]);
-                // convert ipv4 mapped ipv6 address to ipv4
-                if (stat->s_addr.in6.s6_addr32[0] == 0x0 &&
-                        stat->s_addr.in6.s6_addr32[1] == 0x0 &&
-                        stat->s_addr.in6.s6_addr32[2] == 0xffff0000) {
-                    stat->sa_family = AF_INET;
-                    stat->s_addr.in4.s_addr = stat->s_addr.in6.s6_addr32[3];
-                    stat->d_addr.in4.s_addr = stat->d_addr.in6.s6_addr32[3];
-                }
-            } else {
-                sscanf(s_addr, "%x", &stat->s_addr.in4.s_addr);
-                sscanf(d_addr, "%x", &stat->d_addr.in4.s_addr);
-            }
-
-            if (stat->sa_family == AF_INET) {
-                char saddr_str[INET_ADDRSTRLEN + 1] {}, daddr_str[INET_ADDRSTRLEN + 1] {};
-                inet_ntop(AF_INET, &stat->s_addr.in4, saddr_str, INET_ADDRSTRLEN);
-                inet_ntop(AF_INET, &stat->d_addr.in4, daddr_str, INET_ADDRSTRLEN);
-
-                patternA = QString("%1:%2-%3:%4").arg(saddr_str).arg(stat->s_port).arg(daddr_str).arg(stat->d_port);
-                if (proto == IPPROTO_TCP) {
-                    patternB = QString("%1:%2-%3:%4").arg(daddr_str).arg(stat->d_port).arg(saddr_str).arg(stat->s_port);
-                }
-
-            } else if (stat->sa_family == AF_INET6) {
-                char saddr6_str[INET6_ADDRSTRLEN + 1] {}, daddr6_str[INET6_ADDRSTRLEN + 1] {};
-                inet_ntop(AF_INET6, &stat->s_addr.in6, saddr6_str, INET6_ADDRSTRLEN);
-                inet_ntop(AF_INET6, &stat->d_addr.in6, daddr6_str, INET6_ADDRSTRLEN);
-
-                patternA = QString("%1:%2-%3:%4").arg(saddr6_str).arg(stat->s_port).arg(daddr6_str).arg(stat->d_port);
-                if (proto == IPPROTO_TCP) {
-                    patternB = QString("%1:%2-%3:%4").arg(daddr6_str).arg(stat->d_port).arg(saddr6_str).arg(stat->s_port);
-                }
-
-            } else {
-                qCWarning(app) << "Unexpected socket family:" << stat->sa_family;
-            }
-
-            fmtbuf = patternA.toLocal8Bit();
-            util::common::hash(fmtbuf.constData(), fmtbuf.length(), util::common::global_seed, cchash);
-            hash = cchash[0];
-            statMap.insert(hash, stat);
-
-            // if it's TCP, we need add reverse mapping due to its bidirectional piping feature,
-            // otherwise we wont be able to get the inode
-            if (proto == IPPROTO_TCP) {
-                fmtbuf = patternB.toLocal8Bit();
-                util::common::hash(fmtbuf.constData(), fmtbuf.length(), util::common::global_seed, cchash);
-                hash = cchash[0];
-                statMap.insert(hash, stat);
-            }
-        }
-        if (ferror(fp))
-        {
-            qCWarning(app) << "Error reading from" << proc << ":" << strerror(errno);
-            ok = !ok;
-        }
-        fclose(fp);
-
-        qCDebug(app) << "Parsed" << count << "socket entries from" << proc;
-        return ok;
-    };
-
     statMap.clear();
 
-    ok = parseSocks(AF_INET, IPPROTO_TCP, PROC_PATH_SOCK_TCP, statMap);
-    ok = parseSocks(AF_INET, IPPROTO_UDP, PROC_PATH_SOCK_UDP, statMap) && ok;
-    ok = parseSocks(AF_INET6, IPPROTO_TCP, PROC_PATH_SOCK_TCP6, statMap) && ok;
-    ok = parseSocks(AF_INET6, IPPROTO_UDP, PROC_PATH_SOCK_UDP6, statMap) && ok;
+    for (pid_t pid : listAllPids()) {
+        for (const proc_fdinfo &fd : listFds(pid)) {
+            if (fd.proc_fdtype != PROX_FDTYPE_SOCKET)
+                continue;
 
-    qCDebug(app) << "Finished reading socket statistics. Total entries:" << statMap.size() << "Success:" << ok;
-    return ok;
+            socket_fdinfo si {};
+            int n = proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &si, sizeof(si));
+            if (n < static_cast<int>(sizeof(si)))
+                continue;
+
+            const auto &sock = si.psi;
+            if (sock.soi_family != AF_INET && sock.soi_family != AF_INET6)
+                continue;
+            if (sock.soi_protocol != IPPROTO_TCP && sock.soi_protocol != IPPROTO_UDP)
+                continue;
+
+            const in_sockinfo &ini = (sock.soi_kind == SOCKINFO_TCP) ? sock.soi_proto.pri_tcp.tcpsi_ini
+                                                                     : sock.soi_proto.pri_in;
+
+            auto stat = QSharedPointer<struct sock_stat_t>::create();
+            stat->ino = static_cast<ino_t>(sock.soi_so);
+            stat->proto = sock.soi_protocol;
+            stat->uid = sock.soi_stat.vst_uid;
+            stat->s_port = ntohs(static_cast<uint16_t>(ini.insi_lport));
+            stat->d_port = ntohs(static_cast<uint16_t>(ini.insi_fport));
+
+            if (ini.insi_vflag & INI_IPV4) {
+                stat->sa_family = AF_INET;
+                stat->s_addr.in4 = ini.insi_laddr.ina_46.i46a_addr4;
+                stat->d_addr.in4 = ini.insi_faddr.ina_46.i46a_addr4;
+            } else {
+                stat->sa_family = AF_INET6;
+                stat->s_addr.in6 = ini.insi_laddr.ina_6;
+                stat->d_addr.in6 = ini.insi_faddr.ina_6;
+            }
+
+            char saddr[INET6_ADDRSTRLEN + 1] {}, daddr[INET6_ADDRSTRLEN + 1] {};
+            inet_ntop(stat->sa_family, &stat->s_addr, saddr, INET6_ADDRSTRLEN);
+            inet_ntop(stat->sa_family, &stat->d_addr, daddr, INET6_ADDRSTRLEN);
+
+            insertPattern(statMap, QString("%1:%2-%3:%4").arg(saddr).arg(stat->s_port).arg(daddr).arg(stat->d_port), stat);
+            // TCP is bidirectional: add the reverse mapping so inbound packets resolve too
+            if (stat->proto == IPPROTO_TCP)
+                insertPattern(statMap, QString("%1:%2-%3:%4").arg(daddr).arg(stat->d_port).arg(saddr).arg(stat->s_port), stat);
+        }
+    }
+
+    qCDebug(app) << "Finished reading socket statistics. Total entries:" << statMap.size();
+    return true;
 }
 
 void SysInfo::readSysInfo()
 {
-    qCDebug(app) << "Reading dynamic system info...";
     d->nfds = read_file_nr();
     d->nprocs = read_processes();
     d->nthrs = read_threads();
-    
+
     read_uptime(d->uptime);
     read_btime(d->btime);
     read_loadavg(d->loadAvg);
@@ -259,66 +232,34 @@ void SysInfo::readSysInfoStatic()
 
 quint32 SysInfo::read_file_nr()
 {
-    FILE *fp;
-    unsigned int file_nr = 0;
+    int nfiles = 0;
+    size_t len = sizeof(nfiles);
+    if (sysctlbyname("kern.num_files", &nfiles, &len, nullptr, 0) == 0)
+        return static_cast<quint32>(nfiles);
 
-    errno = 0;
-    if ((fp = fopen(PROC_PATH_FILE_NR, "r"))) {
-        uFile fPtr;
-        fPtr.reset(fp);
-
-        char buf[128] {};
-        if (fgets(buf, sizeof(buf), fp)) {
-            int nm = sscanf(buf, "%u", &file_nr);
-            if (nm == 1)
-                return file_nr;
-
-            qCWarning(app) << "Failed to read file descriptor count from" << PROC_PATH_FILE_NR << ":" << strerror(errno);
-            return 0;
-        } // ::if(fgets)
-    } // ::if(fopen)
-
-    qCWarning(app) << "Failed to open" << PROC_PATH_FILE_NR << ":" << strerror(errno);
+    qCWarning(app) << "Failed to read kern.num_files:" << strerror(errno);
     return 0;
 }
 
 quint32 SysInfo::read_threads()
 {
-    QDir dir("/proc");
-    QFileInfoList infoList = dir.entryInfoList();
-    quint32 threads = 0;
-    for (QFileInfo info : infoList) {
-        if (info.isDir() && info.fileName().toInt() > 0) {
-            QDir taskDir("/proc/" + info.fileName() + "/task");
-            threads += taskDir.entryInfoList().count();
-        }
-    }
+    quint32 tasks = 0, threads = 0;
+    if (readProcessorSetLoad(tasks, threads))
+        return threads;
 
-    return threads;
+    qCWarning(app) << "Failed to read the system thread count";
+    return 0;
 }
 
 quint32 SysInfo::read_processes()
 {
-    QDir dir("/proc");
-    QFileInfoList infoList = dir.entryInfoList();
-    quint32 processes = 0;
-    for (QFileInfo info : infoList) {
-        if (info.isDir() && info.fileName().toInt() > 0) {
-            processes++;
-        }
-    }
-
-    return processes;
+    // processor_set task_count includes the kernel task, like the process list does
+    return static_cast<quint32>(listAllPids().size());
 }
 
 QString SysInfo::read_hostname()
 {
-    QDBusInterface busIf("org.freedesktop.hostname1",
-                         "/org/freedesktop/hostname1",
-                         "org.freedesktop.hostname1",
-                         QDBusConnection::systemBus());
-    auto name = busIf.property("Hostname");
-    return name.toString();
+    return QSysInfo::machineHostName();
 }
 
 QString SysInfo::read_arch()
@@ -338,100 +279,41 @@ QString SysInfo::read_arch()
 
 QString SysInfo::read_version()
 {
-    auto ver = QString("%1 %2")
-               //etc/os-version 下 MajorVersion
-               .arg(DSysInfo::majorVersion())
-               //etc/os-version 下 EditionName
-               .arg(DSysInfo::uosEditionName());
-    return ver;
+    // e.g. "macOS Tahoe (26.0)"
+    return QSysInfo::prettyProductName();
 }
 
 void SysInfo::read_uptime(struct timeval &uptime)
 {
-    FILE *fp;
-    errno = 0;
-
-    if ((fp = fopen(PROC_PATH_UPTIME, "r"))) {
-        uFile fPtr;
-        fPtr.reset(fp);
-
-        char buf[128] {};
-        long up_sec, up_usec;
-        if (fgets(buf, sizeof(buf), fp)) {
-            int nm = sscanf(buf, "%ld.%ld", &up_sec, &up_usec);
-            if (nm == 2) {
-                uptime.tv_sec = up_sec;
-                uptime.tv_usec = up_usec * 10000;
-
-                return;
-            }
-        } // ::if(gets)
-
-        qCWarning(app) << "Failed to read uptime from" << PROC_PATH_UPTIME << ":" << strerror(errno);
+    struct timeval btime {};
+    read_btime(btime);
+    if (btime.tv_sec == 0)
         return;
-    } // ::if(fopen)
 
-    qCWarning(app) << "Failed to open" << PROC_PATH_UPTIME << ":" << strerror(errno);
+    struct timeval now {};
+    gettimeofday(&now, nullptr);
+    timersub(&now, &btime, &uptime);
 }
 
 void SysInfo::read_btime(struct timeval &btime)
 {
-    FILE *fp;
-    errno = 0;
-    if ((fp = fopen(PROC_PATH_STAT, "r"))) {
-        uFile fPtr;
-        fPtr.reset(fp);
-
-        char line[4095] {};
-        long nsec {0};
-        while (fgets(line, sizeof(line), fp)) {
-            if (!strncmp(line, "btime", 5)) {
-                int nm = sscanf(line + 5, "%ld", &nsec);
-                if (nm == 1) {
-                    btime.tv_sec = nsec;
-                    btime.tv_usec = 0;
-
-                    return;
-                }
-            } // ::if(cmp)
-        } // ::while
-
-        qCWarning(app) << "Failed to read boot time from" << PROC_PATH_STAT << ":" << strerror(errno);
-        return;
-    } // ::if(fopen)
-
-    qCWarning(app) << "Failed to open" << PROC_PATH_STAT << ":" << strerror(errno);
+    int mib[2] = {CTL_KERN, KERN_BOOTTIME};
+    size_t len = sizeof(btime);
+    if (sysctl(mib, 2, &btime, &len, nullptr, 0) != 0)
+        qCWarning(app) << "Failed to read kern.boottime:" << strerror(errno);
 }
 
 void SysInfo::read_loadavg(LoadAvg &loadAvg)
 {
-    QFile file("/proc/loadavg");
-    if (file.exists() && file.open(QFile::ReadOnly)) {
-        // 只需要读取第一行数据
-        QByteArray lineData = file.readLine();
-        file.close();
-        /*样例数据:
-            $ cat /proc/loadavg
-            0.41 0.46 0.36 2/2646 20183
-        */
-
-        // 分割数据 取前3
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-        QStringList cpuStatus = QString(lineData).split(" ", QString::SkipEmptyParts);
-#else
-        QStringList cpuStatus = QString(lineData).split(" ", Qt::SkipEmptyParts);
-#endif
-
-        if (cpuStatus.size() > 3) {
-            loadAvg->lavg_1m = cpuStatus[0].toFloat();
-            loadAvg->lavg_5m = cpuStatus[1].toFloat();
-            loadAvg->lavg_15m = cpuStatus[2].toFloat();
-
-            return ;
-        }
+    double avg[3] {};
+    if (getloadavg(avg, 3) == 3) {
+        loadAvg->lavg_1m = static_cast<float>(avg[0]);
+        loadAvg->lavg_5m = static_cast<float>(avg[1]);
+        loadAvg->lavg_15m = static_cast<float>(avg[2]);
+        return;
     }
 
-    qCWarning(app) << "Failed to read load average:" << strerror(errno);
+    qCWarning(app) << "Failed to read load average";
 }
 
 } // namespace system

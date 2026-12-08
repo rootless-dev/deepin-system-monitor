@@ -1,5 +1,8 @@
 # Deepin System Monitor
 
+> **Note:** this file describes the upstream Linux project and does not apply
+> to this macOS-only fork. See [README.md](README.md).
+
 深度系统监视器：更用户友好的系统监视器。
 
 Thanks a lot for [Lily Rivers](https://github.com/VioletDarkKitty/system-monitor)'s working, this project used a lot of his code.

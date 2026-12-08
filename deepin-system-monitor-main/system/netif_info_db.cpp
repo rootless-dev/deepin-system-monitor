@@ -6,87 +6,144 @@
 #include "netif_info_db.h"
 #include "ddlog.h"
 
-#include "nl_link.h"
-#include "nl_addr.h"
-#include "netlink.h"
-
-#include <QReadLocker>
-#include <QWriteLocker>
 #include "common/thread_manager.h"
 #include "netif_monitor_thread.h"
 #include "system/sys_info.h"
 
+#include <QSet>
+
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <netinet/in.h>
+
 #include <memory>
+
 using namespace common::core;
 using namespace DDLog;
+
+namespace {
+
+// Linux rtnetlink scope values, which the UI prints as they are
+constexpr int kScopeUniverse = 0;
+constexpr int kScopeLink = 253;
+constexpr int kScopeHost = 254;
+
+QByteArray addrText(const struct sockaddr *sa)
+{
+    if (!sa)
+        return {};
+    char buf[INET6_ADDRSTRLEN + 1] {};
+    if (sa->sa_family == AF_INET)
+        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in *>(sa)->sin_addr, buf, sizeof(buf));
+    else if (sa->sa_family == AF_INET6)
+        inet_ntop(AF_INET6, &reinterpret_cast<const sockaddr_in6 *>(sa)->sin6_addr, buf, sizeof(buf));
+    return QByteArray(buf);
+}
+
+int prefixLength(const struct sockaddr *mask)
+{
+    if (!mask || mask->sa_family != AF_INET6)
+        return 0;
+    const auto &bytes = reinterpret_cast<const sockaddr_in6 *>(mask)->sin6_addr.s6_addr;
+    int len = 0;
+    for (int i = 0; i < 16; ++i)
+        len += __builtin_popcount(bytes[i]);
+    return len;
+}
+
+bool isLinkLocal6(const struct sockaddr *sa)
+{
+    return sa && sa->sa_family == AF_INET6
+           && IN6_IS_ADDR_LINKLOCAL(&reinterpret_cast<const sockaddr_in6 *>(sa)->sin6_addr);
+}
+
+} // namespace
 
 namespace core {
 namespace system {
 
 NetifInfoDB::NetifInfoDB()
-    : m_netlink(new Netlink())
 {
     qCDebug(app) << "NetifInfoDB constructor";
 }
 
-void NetifInfoDB::update_addr()
+void NetifInfoDB::update_addr(const struct ifaddrs *list)
 {
-    qCDebug(app) << "Updating network addresses...";
-    AddrIterator iter = m_netlink->addrIterator();
     m_addrIpv4DB.clear();
     m_addrIpv6DB.clear();
 
-    while (iter.hasNext()) {
-        auto it = iter.next();
-        if (it->family() == AF_INET) {
-            std::shared_ptr<struct inet_addr4_t> ip4net = std::make_shared<struct inet_addr4_t>();
-            it->local();
-            ip4net->family = it->family();
-            ip4net->addr = it->netaddr();
-            ip4net->mask = it->netmask();
-            ip4net->bcast = it->broadcast();
-            m_addrIpv4DB.insert(it->ifindex(), ip4net);
-        } else if (it->family() == AF_INET6) {
-            std::shared_ptr<struct inet_addr6_t> ip6net = std::make_shared<struct inet_addr6_t>();
-            it->local();
-            ip6net->family = it->family();
-            ip6net->addr = it->netaddr();
-            ip6net->scope = it->scope();
-            ip6net->prefixlen = it->prefixlen();
-            m_addrIpv6DB.insert(it->ifindex(), ip6net);
+    for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr)
+            continue;
+        const int ifindex = static_cast<int>(if_nametoindex(ifa->ifa_name));
+
+        if (ifa->ifa_addr->sa_family == AF_INET) {
+            auto ip4net = std::make_shared<struct inet_addr4_t>();
+            ip4net->family = AF_INET;
+            ip4net->addr = addrText(ifa->ifa_addr);
+            ip4net->mask = addrText(ifa->ifa_netmask);
+            if (ifa->ifa_flags & IFF_BROADCAST)
+                ip4net->bcast = addrText(ifa->ifa_broadaddr);
+            m_addrIpv4DB.insert(ifindex, ip4net);
+        } else if (ifa->ifa_addr->sa_family == AF_INET6) {
+            auto ip6net = std::make_shared<struct inet_addr6_t>();
+            ip6net->family = AF_INET6;
+            ip6net->addr = addrText(ifa->ifa_addr);
+            ip6net->prefixlen = prefixLength(ifa->ifa_netmask);
+            if (ifa->ifa_flags & IFF_LOOPBACK)
+                ip6net->scope = kScopeHost;
+            else if (isLinkLocal6(ifa->ifa_addr))
+                ip6net->scope = kScopeLink;
+            else
+                ip6net->scope = kScopeUniverse;
+            m_addrIpv6DB.insert(ifindex, ip6net);
         }
     }
-    qCDebug(app) << "Finished updating addresses. Found" << m_addrIpv4DB.size() << "IPv4 and" << m_addrIpv6DB.size() << "IPv6 addresses.";
 }
-// 更新网络信息
-void NetifInfoDB::update_netif_info()
+
+/**
+ * macOS has many interfaces nobody would call a network card (utun*, awdl0, llw0,
+ * anpi*, gif0, stf0, ...). Show an interface when it is up, is not the loopback,
+ * and carries an IPv4 address or a routable IPv6 address.
+ */
+void NetifInfoDB::update_netif_info(const struct ifaddrs *list)
 {
-    qCDebug(app) << "Updating network interface info...";
-    LinkIterator iter = m_netlink->linkIterator();
+    QSet<QByteArray> withAddress;
+    for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr)
+            continue;
+        if (ifa->ifa_addr->sa_family == AF_INET
+            || (ifa->ifa_addr->sa_family == AF_INET6 && !isLinkLocal6(ifa->ifa_addr)))
+            withAddress.insert(QByteArray(ifa->ifa_name));
+    }
+
     QMap<QByteArray, NetifInfoPtr> old_infoDB = m_infoDB;
 
     timevalList[kLastStat] = timevalList[kCurrentStat];
     timevalList[kCurrentStat] = SysInfo::instance()->uptime();
 
     m_infoDB.clear();
-    while (iter.hasNext()) {
-        auto it = iter.next();
-
-        if (it->ifname() == "lo") {
-            qCDebug(app) << "Skipping loopback interface";
+    for (const struct ifaddrs *ifa = list; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK)
             continue;
-        }
-        NetifInfoPtr item = std::make_shared<NetifInfo>();
-        item->updateLinkInfo(it.get());
-        item->updateAddr4Info(m_addrIpv4DB.values(it->ifindex()));
-        item->updateAddr6Info(m_addrIpv6DB.values(it->ifindex()));
+        if ((ifa->ifa_flags & IFF_LOOPBACK) || !(ifa->ifa_flags & IFF_UP))
+            continue;
+        if (!withAddress.contains(QByteArray(ifa->ifa_name)))
+            continue;
 
-        // 更新速率
-        if (old_infoDB.contains(it->addr())) {
-            auto old_item = old_infoDB.value(it->addr());
-            // receive increment between interval
+        NetifInfoPtr item = std::make_shared<NetifInfo>();
+        item->updateLinkInfo(ifa);
+        item->updateAddr4Info(m_addrIpv4DB.values(item->index()));
+        item->updateAddr6Info(m_addrIpv6DB.values(item->index()));
+
+        // Keyed by MAC address like on Linux; tunnels have none, so fall back to the name.
+        const QByteArray key = item->linkAddress().isEmpty() ? item->ifname() : item->linkAddress();
+
+        if (old_infoDB.contains(key)) {
+            auto old_item = old_infoDB.value(key);
             auto rxdiff = (item->rxBytes() > old_item->rxBytes()) ? (item->rxBytes() - old_item->rxBytes()) : 0;
-            // transfer increment between interval
             auto txdiff = (item->txBytes() > old_item->txBytes()) ? (item->txBytes() - old_item->txBytes()) : 0;
 
             timeval cur_time = timevalList[kCurrentStat];
@@ -95,23 +152,24 @@ void NetifInfoDB::update_netif_info()
             auto ltime = prev_time.tv_sec + prev_time.tv_usec * 1. / 1000000;
             auto rtime = cur_time.tv_sec + cur_time.tv_usec * 1. / 1000000;
             auto interval = (rtime > ltime) ? (rtime - ltime) : 1;
-            qreal recv_bps = rxdiff / interval;   // Bps
-            qreal sent_bps = txdiff / interval;
-            item->set_recv_bps(recv_bps);
-            item->set_sent_bps(sent_bps);
-            // qCDebug(app) << "Updated rate for" << it->ifname() << ": recv=" << recv_bps << "B/s, sent=" << sent_bps << "B/s";
+            item->set_recv_bps(rxdiff / interval);   // Bps
+            item->set_sent_bps(txdiff / interval);
         }
 
-        m_infoDB.insert(it->addr(), item);
+        m_infoDB.insert(key, item);
     }
-    qCDebug(app) << "Finished updating network interface info. Found" << m_infoDB.size() << "interfaces.";
 }
+
 void NetifInfoDB::update()
 {
-    qCDebug(app) << "Updating NetifInfoDB...";
-    this->update_addr();
-    this->update_netif_info();
-    qCDebug(app) << "NetifInfoDB update finished.";
+    struct ifaddrs *list = nullptr;
+    if (getifaddrs(&list) != 0) {
+        qCWarning(app) << "getifaddrs failed:" << strerror(errno);
+        return;
+    }
+    update_addr(list);
+    update_netif_info(list);
+    freeifaddrs(list);
 }
 
 } // namespace system

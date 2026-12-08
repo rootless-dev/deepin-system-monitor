@@ -8,9 +8,10 @@
 #include "common/common.h"
 #include "ddlog.h"
 
-#include <stdio.h>
-
-#define PROC_PATH_MEM "/proc/meminfo"
+#include <errno.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <mach/mach.h>
 
 using namespace common::error;
 using namespace common::alloc;
@@ -111,113 +112,57 @@ qulonglong MemInfo::mapped() const
     return d->mapped_kb;
 }
 
+/**
+ * macOS has no /proc/meminfo. Read the Mach VM statistics instead and fill the
+ * Linux-shaped fields the UI consumes. "Used" follows Activity Monitor:
+ * app memory (anonymous minus purgeable) + wired + compressed, and
+ * available = total - used. Linux-only fields (buffers, shmem, slab, dirty,
+ * mapped, swap cached) have no macOS counterpart and stay 0.
+ */
 void MemInfo::readMemInfo()
 {
-    qCDebug(app) << "Reading memory info from" << PROC_PATH_MEM;
-    FILE *fp;
-    uFile ufp;
-    const size_t BUFLEN = 512;
-    QByteArray line(BUFLEN, '\0');
-
-    if ((fp = fopen(PROC_PATH_MEM, "r"))) {
-        ufp.reset(fp);
-
-        int nr = 0;
-        while (fgets(line.data(), BUFLEN, fp)) {
-            if (!strncmp(line.data(), "MemTotal:", 9)) {
-                nr = sscanf(line.data() + 9, "%llu", &d->mem_total_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse MemTotal from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "MemFree:", 8)) {
-                nr = sscanf(line.data() + 8, "%llu", &d->mem_free_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse MemFree from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "MemAvailable:", 13)) {
-                nr = sscanf(line.data() + 13, "%llu", &d->mem_avail_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse MemAvailable from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Buffers:", 8)) {
-                nr = sscanf(line.data() + 8, "%llu", &d->buffers_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Buffers from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Cached:", 7)) {
-                nr = sscanf(line.data() + 7, "%llu", &d->cached_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Cached from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "SwapCached:", 11)) {
-                nr = sscanf(line.data() + 11, "%llu", &d->swap_cached_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse SwapCached from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Active:", 7)) {
-                nr = sscanf(line.data() + 7, "%llu", &d->active_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Active from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Inactive:", 9)) {
-                nr = sscanf(line.data() + 9, "%llu", &d->inactive_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Inactive from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "SwapTotal:", 10)) {
-                nr = sscanf(line.data() + 10, "%llu", &d->swap_total_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse SwapTotal from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "SwapFree:", 9)) {
-                nr = sscanf(line.data() + 9, "%llu", &d->swap_free_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse SwapFree from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Dirty:", 6)) {
-                nr = sscanf(line.data() + 6, "%llu", &d->dirty_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Dirty from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Shmem:", 6)) {
-                nr = sscanf(line.data() + 6, "%llu", &d->shmem_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Shmem from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Slab:", 5)) {
-                nr = sscanf(line.data() + 5, "%llu", &d->slab_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Slab from" << PROC_PATH_MEM;
-
-            } else if (!strncmp(line.data(), "Mapped:", 7)) {
-                nr = sscanf(line.data() + 7, "%llu", &d->mapped_kb);
-
-                if (nr != 1)
-                    qCWarning(app) << "Failed to parse Mapped from" << PROC_PATH_MEM;
-            }
-        } // ::while(fgets)
-
-        if (ferror(fp)) {
-            qCWarning(app) << "Error reading" << PROC_PATH_MEM << ":" << strerror(errno);
-        }
-        qCDebug(app) << "Finished reading memory info.";
+    uint64_t memsize = 0;
+    size_t len = sizeof(memsize);
+    if (sysctlbyname("hw.memsize", &memsize, &len, nullptr, 0) != 0) {
+        qCWarning(app) << "Failed to read hw.memsize:" << strerror(errno);
         return;
-    } // ::if(fopen)
+    }
 
-    qCWarning(app) << "Failed to open" << PROC_PATH_MEM << ":" << strerror(errno);
+    vm_size_t pageSize = 0;
+    host_page_size(mach_host_self(), &pageSize);
+
+    vm_statistics64_data_t vm {};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64,
+                          reinterpret_cast<host_info64_t>(&vm), &count) != KERN_SUCCESS) {
+        qCWarning(app) << "host_statistics64(HOST_VM_INFO64) failed";
+        return;
+    }
+
+    const auto kb = [pageSize](uint64_t pages) -> unsigned long long {
+        return pages * pageSize / 1024;
+    };
+
+    const uint64_t appPages = vm.internal_page_count > vm.purgeable_count
+                                  ? vm.internal_page_count - vm.purgeable_count
+                                  : 0;
+    const unsigned long long usedKb = kb(appPages + vm.wire_count + vm.compressor_page_count);
+
+    d->mem_total_kb = memsize / 1024;
+    d->mem_avail_kb = d->mem_total_kb > usedKb ? d->mem_total_kb - usedKb : 0;
+    d->mem_free_kb = kb(vm.free_count + vm.speculative_count);
+    d->cached_kb = kb(vm.external_page_count + vm.purgeable_count);
+    d->active_kb = kb(vm.active_count);
+    d->inactive_kb = kb(vm.inactive_count);
+
+    xsw_usage swap {};
+    len = sizeof(swap);
+    if (sysctlbyname("vm.swapusage", &swap, &len, nullptr, 0) == 0) {
+        d->swap_total_kb = swap.xsu_total / 1024;
+        d->swap_free_kb = swap.xsu_avail / 1024;
+    } else {
+        qCWarning(app) << "Failed to read vm.swapusage:" << strerror(errno);
+    }
 }
 
 } // namespace system

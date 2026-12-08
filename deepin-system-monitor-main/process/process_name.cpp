@@ -19,6 +19,8 @@
 #include <QApplication>
 #include <QUrl>
 
+#include <libgen.h>
+
 using namespace common::init;
 using namespace common::core;
 using namespace core::wm;
@@ -61,7 +63,8 @@ QString ProcessName::normalizeProcessName(const QString &source, const QByteArra
     }
 
     for (auto cmd : cmdline) {
-        QString name = {basename(cmd)};
+        // POSIX basename() takes a mutable buffer; cmd is a local copy
+        QString name = {basename(cmd.data())};
         if (name.startsWith(source.toLocal8Bit())) {
             qCDebug(app) << "Found matching name in cmdline:" << name;
             return name;

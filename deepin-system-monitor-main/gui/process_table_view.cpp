@@ -61,7 +61,8 @@ using namespace DDLog;
 using namespace common::init;
 
 // process table view backup setting key
-const QByteArray header_version = "_1.0.0";
+// bumped for the GPU column (macOS): saved header states of the old layout are dropped
+const QByteArray header_version = "_1.1.2";
 static const char *kSettingsOption_ProcessTableHeaderState = "process_table_header_state";
 static const char *kSettingsOption_ProcessTableHeaderStateOfUserMode = "process_table_header_state_user";
 /**
@@ -542,6 +543,9 @@ void ProcessTableView::initUI(bool settingsLoaded)
     hdr->setSectionResizeMode(DHeaderView::Interactive);
     // stretch last header section
     hdr->setStretchLastSection(true);
+    // BaseTableView's 120 px minimum leaves no room for the GPU column: numeric
+    // columns fit in 80 px
+    hdr->setMinimumSectionSize(80);
     // show sort indicator on sort column
     hdr->setSortIndicatorShown(true);
     // header section default alignment
@@ -569,19 +573,24 @@ void ProcessTableView::initUI(bool settingsLoaded)
     if (!settingsLoaded) {
         qCDebug(app) << "No settings loaded, using default style";
         // proc name
-        setColumnWidth(ProcessTableModel::kProcessNameColumn, 300);
+        // narrower than upstream's 300 so the GPU column fits without scrolling
+        setColumnWidth(ProcessTableModel::kProcessNameColumn, 220);
         setColumnHidden(ProcessTableModel::kProcessNameColumn, false);
 
         // cpu
-        setColumnWidth(ProcessTableModel::kProcessCPUColumn, 100);
+        setColumnWidth(ProcessTableModel::kProcessCPUColumn, 90);
         setColumnHidden(ProcessTableModel::kProcessCPUColumn, false);
+
+        // gpu
+        setColumnWidth(ProcessTableModel::kProcessGPUColumn, 80);
+        setColumnHidden(ProcessTableModel::kProcessGPUColumn, false);
 
         // account
         setColumnWidth(ProcessTableModel::kProcessUserColumn, 80);
         setColumnHidden(ProcessTableModel::kProcessUserColumn, true);
 
         // memory
-        setColumnWidth(ProcessTableModel::kProcessMemoryColumn, 70);
+        setColumnWidth(ProcessTableModel::kProcessMemoryColumn, 80);
         setColumnHidden(ProcessTableModel::kProcessMemoryColumn, false);
 
         // share memory
@@ -593,11 +602,11 @@ void ProcessTableView::initUI(bool settingsLoaded)
         setColumnHidden(ProcessTableModel::kProcessVTRMemoryColumn, true);
 
         // download
-        setColumnWidth(ProcessTableModel::kProcessDownloadColumn, 70);
+        setColumnWidth(ProcessTableModel::kProcessDownloadColumn, 80);
         setColumnHidden(ProcessTableModel::kProcessDownloadColumn, false);
 
         // upload
-        setColumnWidth(ProcessTableModel::kProcessUploadColumn, 70);
+        setColumnWidth(ProcessTableModel::kProcessUploadColumn, 80);
         setColumnHidden(ProcessTableModel::kProcessUploadColumn, false);
 
         // disk read
@@ -609,7 +618,7 @@ void ProcessTableView::initUI(bool settingsLoaded)
         setColumnHidden(ProcessTableModel::kProcessDiskWriteColumn, true);
 
         // pid
-        setColumnWidth(ProcessTableModel::kProcessPIDColumn, 70);
+        setColumnWidth(ProcessTableModel::kProcessPIDColumn, 80);
         setColumnHidden(ProcessTableModel::kProcessPIDColumn, false);
 
         // nice
@@ -802,6 +811,14 @@ void ProcessTableView::initConnections(bool settingsLoaded)
         saveSettings();
         Q_EMIT signalHeadchanged();
     });
+    // gpu action (macOS)
+    auto *gpuHeaderAction = m_headerContextMenu->addAction(
+            DApplication::translate("Process.Table.Header", kProcessGPU));
+    gpuHeaderAction->setCheckable(true);
+    connect(gpuHeaderAction, &QAction::triggered, this, [this](bool b) {
+        header()->setSectionHidden(ProcessTableModel::kProcessGPUColumn, !b);
+        saveSettings();
+    });
     // process user action
     auto *userHeaderAction = m_headerContextMenu->addAction(
             DApplication::translate("Process.Table.Header", kProcessUser));
@@ -902,6 +919,7 @@ void ProcessTableView::initConnections(bool settingsLoaded)
     if (!settingsLoaded) {
         qCDebug(app) << "Settings not loaded, using default header context menu checkable state";
         cpuHeaderAction->setChecked(true);
+        gpuHeaderAction->setChecked(true);
         memHeaderAction->setChecked(true);
         sharememHeaderAction->setChecked(false);
         vtrmemHeaderAction->setChecked(false);
@@ -918,6 +936,8 @@ void ProcessTableView::initConnections(bool settingsLoaded)
         bool b;
         b = header()->isSectionHidden(ProcessTableModel::kProcessCPUColumn);
         cpuHeaderAction->setChecked(!b);
+        b = header()->isSectionHidden(ProcessTableModel::kProcessGPUColumn);
+        gpuHeaderAction->setChecked(!b);
         b = header()->isSectionHidden(ProcessTableModel::kProcessMemoryColumn);
         memHeaderAction->setChecked(!b);
         b = header()->isSectionHidden(ProcessTableModel::kProcessShareMemoryColumn);
