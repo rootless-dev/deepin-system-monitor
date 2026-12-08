@@ -35,36 +35,56 @@ disk monitoring, with the Deepin look.
 
 No helper or daemon runs as root.
 
-## Download
+## Building and installing
 
-The "Build macOS app" GitHub Actions workflow builds the app on every pull
-request and push to `master`; the zipped `.app` is attached to each run as an
-artifact. That build runs on GitHub's latest macOS image and needs the same
-macOS version or later, on Apple Silicon.
+There is no prebuilt download: build the app on your own Mac.
 
-The app is signed ad hoc and not notarized, so macOS asks for confirmation on
-first launch: right-click the app, then choose Open.
+### Requirements
 
-## Building
+* A Mac with Apple Silicon (the only kind tested)
+* Xcode command line tools: `xcode-select --install`
+* [Homebrew](https://brew.sh)
+* About 3 GB of free disk space, Homebrew's Qt included
 
-### Dependencies
+### Build the app
 
-* Xcode command line tools
-* brew install qt cmake ninja pkgconf spdlog uchardet icu4c dbus
+```sh
+git clone https://github.com/rootless-dev/deepin-system-monitor.git
+cd deepin-system-monitor
+scripts/build-macos-app.sh --install
+```
 
-### Build and run
+The script:
+
+1. installs the missing Homebrew dependencies (qt, cmake, ninja, pkgconf,
+   spdlog, uchardet, icu4c, dbus)
+2. builds the vendored DTK into `.deps/dtk`; this takes several minutes the
+   first time and is skipped later unless Homebrew updated Qt or another
+   library DTK links
+3. builds the app into `build/rel`
+4. packages `build/package/Deepin System Monitor.app` and a zip of it
+5. with `--install`, copies the app into `/Applications`
+
+Without `--install`, open `build/package/Deepin System Monitor.app` from
+Finder or copy it wherever you like. The app carries Qt, DTK and every other
+library it needs, so it keeps working if Homebrew changes later, but only on
+the macOS version it was built on or newer.
+
+To update, pull the latest changes and run the script again.
+
+### Developer build
+
+To work on the code without packaging, after the script has run once:
+
+* cmake --build build/rel
+* ./build/rel/deepin-system-monitor-main/deepin-system-monitor
+
+Or step by step:
 
 * scripts/build-dtk-macos.sh            # vendored DTK (3rdparty/dtk), installed into .deps/dtk
 * cmake -S . -B build/rel -G Ninja -DCMAKE_BUILD_TYPE=Release
 * cmake --build build/rel
-* ./build/rel/deepin-system-monitor-main/deepin-system-monitor
-
-### App bundle
-
-* scripts/package-macos-app.sh          # build/package/Deepin System Monitor.app and a zip
-
-The bundle carries Qt, DTK and every other non-system library, and only runs
-on the macOS version it was built on or later.
+* scripts/package-macos-app.sh          # the .app bundle and its zip
 
 ## Not available on macOS
 
