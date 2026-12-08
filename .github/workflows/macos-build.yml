@@ -21,7 +21,9 @@ concurrency:
 
 jobs:
   app:
-    runs-on: macos-15
+    # macos-15 arm64 runners were repeatedly not acquired (capacity); macos-14
+    # is Apple Silicon too
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 

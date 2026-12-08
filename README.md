@@ -39,7 +39,7 @@ No helper or daemon runs as root.
 
 The "Build macOS app" GitHub Actions workflow builds the app on every pull
 request and push to `master`; the zipped `.app` is attached to each run as an
-artifact. That build runs on macOS 15 and needs macOS 15 or later on Apple
+artifact. That build runs on macOS 14 and needs macOS 14 or later on Apple
 Silicon.
 
 The app is signed ad hoc and not notarized, so macOS asks for confirmation on
