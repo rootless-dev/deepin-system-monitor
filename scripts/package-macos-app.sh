@@ -42,10 +42,11 @@ cp -R "$DSG_DIR" "$APP/Contents/Resources/share/"
 echo "==> icon"
 ICONSET="$(mktemp -d)/$EXE_NAME.iconset"
 mkdir -p "$ICONSET"
+# CoreSVG logs a harmless error per render for this SVG; the PNGs come out right
 for size in 16 32 128 256 512; do
-  sips -s format png -z "$size" "$size" "$ICON_SVG" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  sips -s format png -z "$size" "$size" "$ICON_SVG" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null 2>&1
   double=$((size * 2))
-  sips -s format png -z "$double" "$double" "$ICON_SVG" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+  sips -s format png -z "$double" "$double" "$ICON_SVG" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null 2>&1
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/$EXE_NAME.icns"
 rm -rf "$(dirname "$ICONSET")"
